@@ -37,7 +37,7 @@ public final class LivePreviewBar {
         int safeLine = Math.max(0, Math.min(activeLineIndex, lines.length - 1));
         String activeRaw = lines[safeLine] == null ? "" : lines[safeLine];
 
-        glass.drawGlassPanel(graphics, GlassRenderer.PanelSlot.PREVIEW_BAR, rect, GlassRenderer.RADIUS_CONTROL);
+        glass.drawGlassPanel(graphics, GlassRenderer.PanelSlot.PREVIEW_BAR, rect, GlassRenderer.RADIUS_SEGMENT);
 
         int padX = 6;
         int clipLeft = rect.x() + padX;

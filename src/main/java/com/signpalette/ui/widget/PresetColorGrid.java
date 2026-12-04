@@ -15,7 +15,7 @@ import java.util.Locale;
 import java.util.function.Consumer;
 
 /**
- * 4x4 curated preset color grid paired with a single-row 8-slot LRU recent-colors bar.
+ * 4x4 curated preset color grid paired with an optional single-row 8-slot LRU recent-colors bar.
  */
 public final class PresetColorGrid {
 
@@ -82,22 +82,24 @@ public final class PresetColorGrid {
             }
         }
 
-        PaletteLayout.Rect recentRect = layout.recentRow();
-        if (recentRect.contains(mouseX, mouseY)) {
-            int count = Math.min(recentColors.size(), SignPaletteConfig.MAX_RECENT_COLORS);
-            for (int i = 0; i < count; i++) {
-                PaletteLayout.Rect slot = computeGridCell(
-                        recentRect,
-                        SignPaletteConfig.MAX_RECENT_COLORS,
-                        1,
-                        layout.recentGap(),
-                        i,
-                        0
-                );
-                if (slot.contains(mouseX, mouseY)) {
-                    pressedRecentIndex = i;
-                    onColorPicked.accept(recentColors.get(i));
-                    return true;
+        if (layout.showRecentRow()) {
+            PaletteLayout.Rect recentRect = layout.recentRow();
+            if (recentRect.contains(mouseX, mouseY)) {
+                int count = Math.min(recentColors.size(), SignPaletteConfig.MAX_RECENT_COLORS);
+                for (int i = 0; i < count; i++) {
+                    PaletteLayout.Rect slot = computeGridCell(
+                            recentRect,
+                            SignPaletteConfig.MAX_RECENT_COLORS,
+                            1,
+                            layout.recentGap(),
+                            i,
+                            0
+                    );
+                    if (slot.contains(mouseX, mouseY)) {
+                        pressedRecentIndex = i;
+                        onColorPicked.accept(recentColors.get(i));
+                        return true;
+                    }
                 }
             }
         }
@@ -127,17 +129,19 @@ public final class PresetColorGrid {
                     Component.translatable("signpalette.section.presets"),
                     layout.presetGrid().x(),
                     layout.presetLabelY(),
-                    0x99FFFFFF,
+                    0x8EFFFFFF,
                     false
             );
-            graphics.text(
-                    font,
-                    Component.translatable("signpalette.section.recent"),
-                    layout.recentRow().x(),
-                    layout.recentLabelY(),
-                    0x99FFFFFF,
-                    false
-            );
+            if (layout.showRecentRow()) {
+                graphics.text(
+                        font,
+                        Component.translatable("signpalette.section.recent"),
+                        layout.recentRow().x(),
+                        layout.recentLabelY(),
+                        0x8EFFFFFF,
+                        false
+                );
+            }
         }
 
         // 4x4 Preset color grid
@@ -168,6 +172,10 @@ public final class PresetColorGrid {
                         mouseY
                 );
             }
+        }
+
+        if (!layout.showRecentRow()) {
+            return;
         }
 
         // 8-slot recent colors row
@@ -208,7 +216,7 @@ public final class PresetColorGrid {
             } else {
                 recentHover[i] = 0.0f;
                 recentPress[i] = 0.0f;
-                glass.drawRoundedCard(graphics, slot, recentRadius, 0x0DFFFFFF, 0x16FFFFFF);
+                glass.drawRoundedCard(graphics, slot, recentRadius, 0x0BFFFFFF, 0x16FFFFFF);
             }
         }
     }
@@ -227,6 +235,9 @@ public final class PresetColorGrid {
         if ("eeaa6b".equalsIgnoreCase(hexLower)) {
             return Component.translatable("signpalette.color.warm_apricot");
         }
+        if ("4ecdc4".equalsIgnoreCase(hexLower)) {
+            return Component.translatable("signpalette.color.mint_cyan");
+        }
         for (PresetColor preset : PRESETS) {
             if (preset.hexLower().equalsIgnoreCase(hexLower)) {
                 return Component.translatable(preset.translationKey());
@@ -235,9 +246,6 @@ public final class PresetColorGrid {
         return null;
     }
 
-    /**
-     * Splits {@code bounds} into pixel-exact cells without trailing rounding drift.
-     */
     private static PaletteLayout.Rect computeGridCell(
             PaletteLayout.Rect bounds,
             int cols,

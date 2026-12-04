@@ -25,16 +25,22 @@ class SignPaletteConfigTest {
         assertTrue(cfg.isSmartStyleOrder());
         assertTrue(cfg.isIgnoreFormatCodesInLineWidth());
         assertFalse(cfg.isPanelCollapsed());
+        assertEquals("ff6b6b", cfg.getGradientStartColor());
+        assertEquals("4ecdc4", cfg.getGradientEndColor());
         assertEquals(List.of("eeaa6b", "ff6b6b", "54a0ff"), cfg.getRecentColors());
 
         cfg.setUppercaseHex(true);
         cfg.setPanelCollapsed(true);
+        cfg.setGradientStartColor("#112233");
+        cfg.setGradientEndColor("&#AABBCC");
         assertTrue(cfg.recordRecentColor("#AABBCC"));
         cfg.save();
 
         SignPaletteConfig reloaded = SignPaletteConfig.load(file);
         assertTrue(reloaded.isUppercaseHex());
         assertTrue(reloaded.isPanelCollapsed());
+        assertEquals("112233", reloaded.getGradientStartColor());
+        assertEquals("aabbcc", reloaded.getGradientEndColor());
         assertEquals(List.of("aabbcc", "eeaa6b", "ff6b6b", "54a0ff"), reloaded.getRecentColors());
     }
 

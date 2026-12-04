@@ -5,8 +5,10 @@ import com.mojang.blaze3d.platform.cursor.CursorTypes;
 import com.signpalette.config.SignPaletteConfig;
 import com.signpalette.logic.ColorUtils;
 import com.signpalette.logic.FormatCodeEngine;
+import com.signpalette.logic.GradientEngine;
 import com.signpalette.ui.render.ColorWheelTextures;
 import com.signpalette.ui.render.GlassRenderer;
+import com.signpalette.ui.widget.GradientControlsWidget;
 import com.signpalette.ui.widget.HexInputWidget;
 import com.signpalette.ui.widget.HueSliderWidget;
 import com.signpalette.ui.widget.LivePreviewBar;
@@ -22,12 +24,20 @@ import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.resources.sounds.SimpleSoundInstance;
 import net.minecraft.network.chat.Component;
 import net.minecraft.sounds.SoundEvents;
+import net.minecraft.util.Util;
+
+import java.util.Optional;
 
 /**
- * Coordinates the left color palette panel, right Chinese style panel, top live rich-text preview bar,
- * drag-capture state, keyboard focus handoff, and cached GPU texture lifecycle for a sign edit screen.
+ * Coordinates the left color/gradient palette panel, right 3-section Chinese style &amp; copy panel,
+ * top live rich-text preview bar, lightweight floating toast messages, drag-capture state,
+ * keyboard focus handoff, and cached HiDPI GPU texture lifecycle.
  */
 public final class SignPaletteController implements AutoCloseable {
+
+    private static final long TOAST_DURATION_MS = 1800L;
+    private static final long TOAST_FADE_IN_MS = 140L;
+    private static final long TOAST_FADE_OUT_MS = 340L;
 
     /**
      * Narrow abstraction decoupling UI logic from the {@code AbstractSignEditScreen} Mixin.
@@ -65,6 +75,7 @@ public final class SignPaletteController implements AutoCloseable {
 
     private final SvColorBoxWidget svBoxWidget = new SvColorBoxWidget();
     private final HueSliderWidget hueSliderWidget = new HueSliderWidget();
+    private final GradientControlsWidget gradientControlsWidget = new GradientControlsWidget();
     private final HexInputWidget hexInputWidget = new HexInputWidget();
     private final PresetColorGrid presetColorGrid = new PresetColorGrid();
     private final StylePanelWidget stylePanelWidget = new StylePanelWidget();
@@ -77,36 +88,65 @@ public final class SignPaletteController implements AutoCloseable {
     private int screenHeight;
     private PaletteLayout layout;
 
+    // Mode & color state
+    private boolean gradientMode;
+    private float modeSwitchAnim;
+    private float switchHoverAnim;
+
+    private String solidHexLower;
+    private String gradStartHexLower;
+    private String gradEndHexLower;
+    private int gradStartRgb;
+    private int gradEndRgb;
+    private boolean editingStartSlot = true;
+
     private float hue;
     private float saturation;
     private float value;
     private int currentRgb;
     private String currentHexLower;
 
+    // Drag lock state
     private DragTarget activeDragTarget = DragTarget.NONE;
     private String dragStartHex;
     private boolean dragChangedColor;
 
+    // Frame timing & toggle pill animation
     private long lastFrameNanos;
     private float pillHoverAnim;
     private float pillPressAnim;
     private boolean pillPressed;
 
+    // Floating lightweight toast state
+    private Component toastMessage;
+    private long toastStartMs;
+
     public SignPaletteController(Minecraft minecraft, SignPaletteConfig config, SignScreenBridge bridge) {
         this.minecraft = minecraft;
         this.config = config;
         this.bridge = bridge;
-        setColorFromHex(config.getInitialHex(), true);
+        this.solidHexLower = config.getInitialHex();
+        this.gradStartHexLower = config.getGradientStartColor();
+        this.gradEndHexLower = config.getGradientEndColor();
+        this.gradStartRgb = ColorUtils.hexToRgb(this.gradStartHexLower);
+        this.gradEndRgb = ColorUtils.hexToRgb(this.gradEndHexLower);
+        syncPickerToHex(this.solidHexLower, true);
     }
 
     /**
      * Updates cached screen geometry (invoked from {@code init} and window resize rebuilds).
-     * Reuses existing dynamic textures and preserves current picker state across resizes.
+     * Reuses existing dynamic textures and preserves current picker/gradient state across resizes.
      */
     public void updateLayout(int width, int height) {
         this.screenWidth = width;
         this.screenHeight = height;
-        this.layout = PaletteLayout.compute(width, height, bridge.signpalette$isHangingSign(), config.isPanelCollapsed());
+        this.layout = PaletteLayout.compute(
+                width,
+                height,
+                bridge.signpalette$isHangingSign(),
+                config.isPanelCollapsed(),
+                this.gradientMode
+        );
         ensureRenderResources();
     }
 
@@ -137,6 +177,8 @@ public final class SignPaletteController implements AutoCloseable {
         } else {
             renderTogglePill(graphics, font, mouseX, mouseY, dt);
         }
+
+        renderToast(graphics, font);
     }
 
     public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
@@ -167,6 +209,18 @@ public final class SignPaletteController implements AutoCloseable {
             return false;
         }
 
+        // Top segmented switch: 单色 | 渐变
+        if (layout.modeSwitch().contains(mx, my)) {
+            hexInputWidget.setFocused(false, config.isUppercaseHex());
+            bridge.signpalette$clearScreenFocus();
+            boolean targetGradient = layout.gradientTab().contains(mx, my);
+            if (targetGradient != this.gradientMode) {
+                setGradientMode(targetGradient);
+                playUiClick(targetGradient ? 1.12f : 0.98f);
+            }
+            return true;
+        }
+
         // 2D SV color box drag capture
         if (layout.svBox().contains(mx, my)) {
             hexInputWidget.setFocused(false, config.isUppercaseHex());
@@ -189,7 +243,21 @@ public final class SignPaletteController implements AutoCloseable {
             return true;
         }
 
-        // Color preview swatch / Hex input / Insert button row
+        // Gradient mode slot selector & swap button
+        if (gradientMode && gradientControlsWidget.mouseClicked(
+                layout,
+                mx,
+                my,
+                () -> selectGradientSlot(true),
+                () -> selectGradientSlot(false),
+                this::swapGradientSlots
+        )) {
+            hexInputWidget.setFocused(false, config.isUppercaseHex());
+            bridge.signpalette$clearScreenFocus();
+            return true;
+        }
+
+        // Color preview swatch / Hex input / primary action button ("插入" or "应用渐变")
         if (hexInputWidget.mouseClicked(
                 minecraft.font,
                 layout.colorPreview(),
@@ -199,7 +267,7 @@ public final class SignPaletteController implements AutoCloseable {
                 my,
                 doubleClick,
                 config.isUppercaseHex(),
-                this::handleInsertCurrentColor
+                this::handlePrimaryAction
         )) {
             bridge.signpalette$clearScreenFocus();
             if (hexInputWidget.isSelectingWithMouse()) {
@@ -208,19 +276,21 @@ public final class SignPaletteController implements AutoCloseable {
             return true;
         }
 
-        // 4x4 Preset grid & 8-slot recent row
+        // 4x4 Preset grid & optional 8-slot recent row
         if (presetColorGrid.mouseClicked(layout, config.getRecentColors(), mx, my, this::handlePresetColorClicked)) {
             hexInputWidget.setFocused(false, config.isUppercaseHex());
             bridge.signpalette$clearScreenFocus();
             return true;
         }
 
-        // Right style & shortcut panel
+        // Right 3-section panel (文本样式 / 内容复制 / 快捷操作)
         if (stylePanelWidget.mouseClicked(
                 layout,
                 mx,
                 my,
                 this::handleStyleClicked,
+                this::handleCopyLineClicked,
+                this::handleCopyAllClicked,
                 this::handleClearLineClicked,
                 this::handleCollapseClicked
         )) {
@@ -264,6 +334,7 @@ public final class SignPaletteController implements AutoCloseable {
 
     public boolean mouseReleased(MouseButtonEvent event) {
         hexInputWidget.mouseReleased();
+        gradientControlsWidget.mouseReleased();
         presetColorGrid.mouseReleased();
         stylePanelWidget.mouseReleased();
         pillPressed = false;
@@ -274,7 +345,13 @@ public final class SignPaletteController implements AutoCloseable {
             if ((finished == DragTarget.SV_BOX || finished == DragTarget.HUE_SLIDER)
                     && dragChangedColor
                     && !currentHexLower.equals(dragStartHex)) {
-                if (config.recordRecentColor(currentHexLower)) {
+                boolean dirty = config.recordRecentColor(currentHexLower);
+                if (gradientMode) {
+                    config.setGradientStartColor(gradStartHexLower);
+                    config.setGradientEndColor(gradEndHexLower);
+                    dirty = true;
+                }
+                if (dirty) {
                     config.save();
                 }
             }
@@ -293,11 +370,8 @@ public final class SignPaletteController implements AutoCloseable {
                 minecraft,
                 event,
                 config.isUppercaseHex(),
-                rgb -> {
-                    setColorFromRgb(rgb, false);
-                    applyLiveDragColorIfPresent();
-                },
-                this::handleInsertCurrentColor
+                this::handleHexEdited,
+                this::handlePrimaryAction
         );
     }
 
@@ -305,14 +379,7 @@ public final class SignPaletteController implements AutoCloseable {
         if (!hexInputWidget.isFocused()) {
             return false;
         }
-        return hexInputWidget.charTyped(
-                event,
-                config.isUppercaseHex(),
-                rgb -> {
-                    setColorFromRgb(rgb, false);
-                    applyLiveDragColorIfPresent();
-                }
-        );
+        return hexInputWidget.charTyped(event, config.isUppercaseHex(), this::handleHexEdited);
     }
 
     public boolean isHexInputFocused() {
@@ -333,8 +400,11 @@ public final class SignPaletteController implements AutoCloseable {
     }
 
     private void ensureRenderResources() {
+        int guiScale = minecraft.getWindow().getGuiScale();
         if (glassRenderer == null) {
-            glassRenderer = new GlassRenderer(minecraft.getTextureManager());
+            glassRenderer = new GlassRenderer(minecraft.getTextureManager(), guiScale);
+        } else {
+            glassRenderer.syncScale(guiScale);
         }
         if (wheelTextures == null) {
             wheelTextures = new ColorWheelTextures(minecraft.getTextureManager());
@@ -345,13 +415,16 @@ public final class SignPaletteController implements AutoCloseable {
         PaletteLayout.Rect panel = layout.leftPanel();
         glassRenderer.drawGlassPanel(graphics, GlassRenderer.PanelSlot.LEFT_PANEL, panel, GlassRenderer.RADIUS_PANEL);
 
-        graphics.centeredText(
+        // Title on the left + frosted glass segmented mode switch (单色 | 渐变) on the right
+        graphics.text(
                 font,
                 Component.translatable("signpalette.panel.palette"),
-                panel.centerX(),
+                layout.leftTitleX(),
                 layout.leftTitleY(),
-                0xCCFFFFFF
+                0xC8FFFFFF,
+                false
         );
+        renderModeSwitch(graphics, font, mouseX, mouseY, dt);
 
         svBoxWidget.render(
                 graphics,
@@ -379,6 +452,23 @@ public final class SignPaletteController implements AutoCloseable {
                 dt
         );
 
+        if (gradientMode) {
+            gradientControlsWidget.render(
+                    graphics,
+                    font,
+                    glassRenderer,
+                    wheelTextures,
+                    layout,
+                    gradStartRgb,
+                    gradEndRgb,
+                    editingStartSlot,
+                    config.isUppercaseHex(),
+                    mouseX,
+                    mouseY,
+                    dt
+            );
+        }
+
         hexInputWidget.render(
                 graphics,
                 font,
@@ -387,6 +477,7 @@ public final class SignPaletteController implements AutoCloseable {
                 layout.hexInput(),
                 layout.insertButton(),
                 currentRgb,
+                gradientMode,
                 config.isUppercaseHex(),
                 mouseX,
                 mouseY,
@@ -405,6 +496,49 @@ public final class SignPaletteController implements AutoCloseable {
                 mouseY,
                 dt
         );
+    }
+
+    private void renderModeSwitch(GuiGraphicsExtractor graphics, Font font, int mouseX, int mouseY, float dt) {
+        PaletteLayout.Rect track = layout.modeSwitch();
+        PaletteLayout.Rect solidRect = layout.solidTab();
+        PaletteLayout.Rect gradRect = layout.gradientTab();
+
+        boolean hovered = track.contains(mouseX, mouseY);
+        if (hovered) {
+            graphics.requestCursor(CursorTypes.POINTING_HAND);
+        }
+
+        modeSwitchAnim = GlassRenderer.approach(modeSwitchAnim, gradientMode ? 1.0f : 0.0f, dt, 0.04f);
+        switchHoverAnim = GlassRenderer.approach(switchHoverAnim, hovered ? 1.0f : 0.0f, dt, 0.042f);
+
+        int trackRadius = Math.min(GlassRenderer.RADIUS_SEGMENT, Math.max(4, track.height() / 2));
+        int trackBorder = ColorUtils.lerpArgb(0x22FFFFFF, 0x48FFFFFF, switchHoverAnim);
+        glassRenderer.drawRoundedCard(graphics, track, trackRadius, 0x2E06080C, trackBorder);
+
+        // Sliding pure-white translucent glass capsule indicator (no blue/purple tint)
+        int inset = 1;
+        int thumbW = Math.max(10, solidRect.width() - inset);
+        int thumbH = Math.max(6, track.height() - inset * 2);
+        float minX = track.x() + inset;
+        float maxX = track.right() - inset - thumbW;
+        int thumbX = Math.round(minX + (maxX - minX) * modeSwitchAnim);
+        int thumbY = track.y() + inset;
+        int thumbRadius = Math.max(3, trackRadius - 1);
+
+        glassRenderer.drawRoundedFill(graphics, thumbX, thumbY, thumbW, thumbH, thumbRadius, 0x3AFFFFFF);
+        glassRenderer.drawRoundedBorder(graphics, thumbX, thumbY, thumbW, thumbH, thumbRadius, 0xA8FFFFFF);
+
+        int textY = track.y() + (track.height() - font.lineHeight) / 2 + 1;
+        int solidColor = ColorUtils.lerpArgb(0xFAFFFFFF, 0x94FFFFFF, modeSwitchAnim);
+        int gradColor = ColorUtils.lerpArgb(0x94FFFFFF, 0xFAFFFFFF, modeSwitchAnim);
+        graphics.centeredText(font, Component.translatable("signpalette.mode.solid"), solidRect.centerX(), textY, solidColor);
+        graphics.centeredText(font, Component.translatable("signpalette.mode.gradient"), gradRect.centerX(), textY, gradColor);
+
+        if (solidRect.contains(mouseX, mouseY)) {
+            graphics.setTooltipForNextFrame(font, Component.translatable("signpalette.tooltip.mode_solid"), mouseX, mouseY);
+        } else if (gradRect.contains(mouseX, mouseY)) {
+            graphics.setTooltipForNextFrame(font, Component.translatable("signpalette.tooltip.mode_gradient"), mouseX, mouseY);
+        }
     }
 
     private void renderRightPanel(
@@ -432,12 +566,11 @@ public final class SignPaletteController implements AutoCloseable {
         pillHoverAnim = GlassRenderer.approach(pillHoverAnim, (hovered && canExpand) ? 1.0f : 0.0f, dt, 0.042f);
         pillPressAnim = GlassRenderer.approach(pillPressAnim, pillPressed ? 1.0f : 0.0f, dt, 0.03f);
 
-        int fill = ColorUtils.lerpArgb(0xB8181B22, 0xD2242934, pillHoverAnim);
-        fill = ColorUtils.lerpArgb(fill, 0xB8101216, pillPressAnim);
-        int border = ColorUtils.lerpArgb(canExpand ? 0x42FFFFFF : 0x22FFFFFF, 0x99FFFFFF, pillHoverAnim);
+        int fill = ColorUtils.lerpArgb(0xB415181F, 0xCC222732, pillHoverAnim);
+        fill = ColorUtils.lerpArgb(fill, 0xB40E1015, pillPressAnim);
+        int border = ColorUtils.lerpArgb(canExpand ? 0x48FFFFFF : 0x22FFFFFF, 0xA8FFFFFF, pillHoverAnim);
         glassRenderer.drawRoundedCard(graphics, pill, GlassRenderer.RADIUS_PILL, fill, border);
 
-        // Tiny subtle color indicator dot matching the active color
         if (pill.width() >= 66) {
             int dotX = pill.x() + 7;
             int dotY = pill.centerY() - 2;
@@ -451,7 +584,7 @@ public final class SignPaletteController implements AutoCloseable {
                 Component.translatable("signpalette.button.show_panel"),
                 labelCenterX,
                 textY,
-                canExpand ? 0xF0FFFFFF : 0x7AFFFFFF
+                canExpand ? 0xF2FFFFFF : 0x7AFFFFFF
         );
 
         if (hovered) {
@@ -462,18 +595,94 @@ public final class SignPaletteController implements AutoCloseable {
         }
     }
 
+    private void renderToast(GuiGraphicsExtractor graphics, Font font) {
+        if (toastMessage == null) {
+            return;
+        }
+        long elapsed = Util.getMillis() - toastStartMs;
+        if (elapsed >= TOAST_DURATION_MS) {
+            toastMessage = null;
+            return;
+        }
+        float alpha;
+        if (elapsed < TOAST_FADE_IN_MS) {
+            alpha = elapsed / (float) TOAST_FADE_IN_MS;
+        } else if (elapsed > TOAST_DURATION_MS - TOAST_FADE_OUT_MS) {
+            alpha = (TOAST_DURATION_MS - elapsed) / (float) TOAST_FADE_OUT_MS;
+        } else {
+            alpha = 1.0f;
+        }
+        alpha = ColorUtils.clamp(alpha, 0.0f, 1.0f);
+        int textAlpha = Math.max(4, Math.round(alpha * 244.0f));
+        int bgAlpha = Math.round(alpha * 0xCC);
+        int rimAlpha = Math.round(alpha * 0x58);
+
+        int textW = font.width(toastMessage);
+        int pillW = Math.min(Math.max(56, textW + 18), Math.max(56, screenWidth - 20));
+        int pillH = 16;
+        int pillX = layout.toastCenterX() - pillW / 2;
+        int pillY = layout.toastBottomY() - pillH;
+        PaletteLayout.Rect rect = new PaletteLayout.Rect(pillX, pillY, pillW, pillH);
+
+        glassRenderer.drawRoundedCard(graphics, rect, GlassRenderer.RADIUS_PILL - 1, (bgAlpha << 24) | 0x161920, (rimAlpha << 24) | 0xFFFFFF);
+        int textY = pillY + (pillH - font.lineHeight) / 2 + 1;
+        graphics.centeredText(font, toastMessage, rect.centerX(), textY, (textAlpha << 24) | 0xFFFFFF);
+    }
+
+    private void showToast(String translationKey) {
+        this.toastMessage = Component.translatable(translationKey);
+        this.toastStartMs = Util.getMillis();
+    }
+
+    private void setGradientMode(boolean enableGradient) {
+        this.gradientMode = enableGradient;
+        String activeHex = enableGradient
+                ? (editingStartSlot ? gradStartHexLower : gradEndHexLower)
+                : solidHexLower;
+        syncPickerToHex(activeHex, true);
+        updateLayout(screenWidth, screenHeight);
+    }
+
+    private void selectGradientSlot(boolean startSlot) {
+        if (this.editingStartSlot != startSlot) {
+            this.editingStartSlot = startSlot;
+            syncPickerToHex(startSlot ? gradStartHexLower : gradEndHexLower, true);
+            playUiClick(startSlot ? 1.04f : 1.10f);
+        }
+    }
+
+    private void swapGradientSlots() {
+        String tmpHex = this.gradStartHexLower;
+        int tmpRgb = this.gradStartRgb;
+        this.gradStartHexLower = this.gradEndHexLower;
+        this.gradStartRgb = this.gradEndRgb;
+        this.gradEndHexLower = tmpHex;
+        this.gradEndRgb = tmpRgb;
+
+        config.setGradientStartColor(this.gradStartHexLower);
+        config.setGradientEndColor(this.gradEndHexLower);
+        config.save();
+
+        syncPickerToHex(editingStartSlot ? gradStartHexLower : gradEndHexLower, true);
+        playUiClick(1.14f);
+    }
+
     private void updateSvFromMouse(double mx, double my) {
         float[] sv = SvColorBoxWidget.sampleFromMouse(layout.svBox(), mx, my);
         this.saturation = sv[0];
         this.value = sv[1];
         recomputeRgbFromHsv();
-        applyLiveDragColorIfPresent();
+        if (!gradientMode) {
+            applyLiveDragColorIfPresent();
+        }
     }
 
     private void updateHueFromMouse(double mx) {
         this.hue = hueSliderWidget.updateFromMouse(layout.hueSlider(), mx);
         recomputeRgbFromHsv();
-        applyLiveDragColorIfPresent();
+        if (!gradientMode) {
+            applyLiveDragColorIfPresent();
+        }
     }
 
     private void recomputeRgbFromHsv() {
@@ -482,18 +691,45 @@ public final class SignPaletteController implements AutoCloseable {
             this.currentRgb = nextRgb;
             this.currentHexLower = ColorUtils.rgbToHex(nextRgb, false);
             this.dragChangedColor = true;
+            storeCurrentIntoActiveTarget();
             hexInputWidget.syncFromRgb(nextRgb, config.isUppercaseHex());
         }
     }
 
-    private void setColorFromHex(String hex, boolean syncHexWidget) {
+    private void handleHexEdited(int rgb) {
+        syncPickerToRgb(rgb, false);
+        storeCurrentIntoActiveTarget();
+        if (gradientMode) {
+            config.setGradientStartColor(gradStartHexLower);
+            config.setGradientEndColor(gradEndHexLower);
+            config.save();
+        } else {
+            applyLiveDragColorIfPresent();
+        }
+    }
+
+    private void storeCurrentIntoActiveTarget() {
+        if (gradientMode) {
+            if (editingStartSlot) {
+                this.gradStartHexLower = this.currentHexLower;
+                this.gradStartRgb = this.currentRgb;
+            } else {
+                this.gradEndHexLower = this.currentHexLower;
+                this.gradEndRgb = this.currentRgb;
+            }
+        } else {
+            this.solidHexLower = this.currentHexLower;
+        }
+    }
+
+    private void syncPickerToHex(String hex, boolean syncHexWidget) {
         int rgb = ColorUtils.normalizeHex(hex)
                 .map(ColorUtils::hexToRgb)
                 .orElseGet(() -> ColorUtils.hexToRgb(SignPaletteConfig.DEFAULT_PRIMARY_HEX));
-        setColorFromRgb(rgb, syncHexWidget);
+        syncPickerToRgb(rgb, syncHexWidget);
     }
 
-    private void setColorFromRgb(int rgb, boolean syncHexWidget) {
+    private void syncPickerToRgb(int rgb, boolean syncHexWidget) {
         ColorUtils.HsvColor hsv = ColorUtils.rgbToHsv(rgb, this.hue);
         this.hue = hsv.h();
         this.saturation = hsv.s();
@@ -523,6 +759,14 @@ public final class SignPaletteController implements AutoCloseable {
         }
     }
 
+    private void handlePrimaryAction() {
+        if (gradientMode) {
+            handleApplyGradient();
+        } else {
+            handleInsertCurrentColor();
+        }
+    }
+
     private void handleInsertCurrentColor() {
         String currentLine = getSafeCurrentLine();
         FormatCodeEngine.InsertResult res = FormatCodeEngine.applyColor(
@@ -539,12 +783,61 @@ public final class SignPaletteController implements AutoCloseable {
         if (config.recordRecentColor(currentHexLower)) {
             config.save();
         }
+        bridge.signpalette$clearScreenFocus();
         playUiClick(1.0f);
     }
 
+    private void handleApplyGradient() {
+        String currentLine = getSafeCurrentLine();
+        GradientEngine.GradientResult res = GradientEngine.applyGradient(
+                currentLine,
+                bridge.signpalette$getCursorPos(),
+                bridge.signpalette$getSelectionPos(),
+                gradStartHexLower,
+                gradEndHexLower,
+                config.isUppercaseHex()
+        );
+        switch (res.status()) {
+            case EMPTY_TEXT -> {
+                showToast("signpalette.toast.enter_text_first");
+                playUiClick(0.78f);
+            }
+            case EXCEEDS_MAX_LENGTH -> {
+                showToast("signpalette.toast.exceeds_max_length");
+                playUiClick(0.75f);
+            }
+            case SUCCESS -> {
+                if (!bridge.signpalette$canAcceptLine(res.text())) {
+                    showToast("signpalette.toast.exceeds_max_length");
+                    playUiClick(0.75f);
+                } else {
+                    if (res.changed()) {
+                        bridge.signpalette$applyLineEdit(res.text(), res.cursorPos());
+                    }
+                    config.setGradientStartColor(gradStartHexLower);
+                    config.setGradientEndColor(gradEndHexLower);
+                    config.recordRecentColor(gradEndHexLower);
+                    config.recordRecentColor(gradStartHexLower);
+                    config.save();
+                    playUiClick(1.08f);
+                }
+            }
+        }
+        bridge.signpalette$clearScreenFocus();
+    }
+
     private void handlePresetColorClicked(String hexLower) {
-        setColorFromHex(hexLower, true);
-        handleInsertCurrentColor();
+        syncPickerToHex(hexLower, true);
+        storeCurrentIntoActiveTarget();
+        if (gradientMode) {
+            config.setGradientStartColor(gradStartHexLower);
+            config.setGradientEndColor(gradEndHexLower);
+            config.recordRecentColor(currentHexLower);
+            config.save();
+            playUiClick(1.04f);
+        } else {
+            handleInsertCurrentColor();
+        }
     }
 
     private void handleStyleClicked(char code) {
@@ -561,6 +854,30 @@ public final class SignPaletteController implements AutoCloseable {
         } else {
             playUiClick(0.85f);
         }
+    }
+
+    private void handleCopyLineClicked() {
+        Optional<String> payload = FormatCodeEngine.prepareLineForCopy(getSafeCurrentLine());
+        if (payload.isEmpty()) {
+            showToast("signpalette.toast.empty_content");
+            playUiClick(0.78f);
+            return;
+        }
+        minecraft.keyboardHandler.setClipboard(payload.get());
+        stylePanelWidget.triggerCopyLineFeedback();
+        playUiClick(1.12f);
+    }
+
+    private void handleCopyAllClicked() {
+        Optional<String> payload = FormatCodeEngine.prepareAllLinesForCopy(bridge.signpalette$getMessages());
+        if (payload.isEmpty()) {
+            showToast("signpalette.toast.empty_content");
+            playUiClick(0.78f);
+            return;
+        }
+        minecraft.keyboardHandler.setClipboard(payload.get());
+        stylePanelWidget.triggerCopyAllFeedback();
+        playUiClick(1.12f);
     }
 
     private void handleClearLineClicked() {
@@ -595,6 +912,6 @@ public final class SignPaletteController implements AutoCloseable {
     }
 
     private void playUiClick(float pitch) {
-        minecraft.getSoundManager().play(SimpleSoundInstance.forUI(SoundEvents.UI_BUTTON_CLICK.value(), pitch, 0.25f));
+        minecraft.getSoundManager().play(SimpleSoundInstance.forUI(SoundEvents.UI_BUTTON_CLICK.value(), pitch, 0.24f));
     }
 }

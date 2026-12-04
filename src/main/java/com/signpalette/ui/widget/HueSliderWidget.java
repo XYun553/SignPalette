@@ -7,10 +7,9 @@ import com.signpalette.ui.render.ColorWheelTextures;
 import com.signpalette.ui.render.GlassRenderer;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.renderer.RenderPipelines;
-import net.minecraft.resources.Identifier;
 
 /**
- * Interactive horizontal rainbow Hue slider (0° -> 360°) with smooth thumb feedback.
+ * Interactive horizontal rainbow Hue slider (0° -> 360°) with smooth capsule thumb feedback.
  */
 public final class HueSliderWidget {
 
@@ -31,7 +30,9 @@ public final class HueSliderWidget {
     }
 
     public boolean hitTest(PaletteLayout.Rect rect, double mouseX, double mouseY) {
-        // Generous ±2px vertical hit margin for effortless thumb grabbing
+        if (rect.isEmpty()) {
+            return false;
+        }
         return mouseX >= rect.x() - 2 && mouseX <= rect.right() + 2
                 && mouseY >= rect.y() - 2 && mouseY <= rect.bottom() + 2;
     }
@@ -46,7 +47,7 @@ public final class HueSliderWidget {
             boolean dragging,
             float dtSeconds
     ) {
-        if (rect.width() <= 0 || rect.height() <= 0) {
+        if (rect.isEmpty()) {
             return;
         }
         boolean hovered = hitTest(rect, mouseX, mouseY);
@@ -59,24 +60,31 @@ public final class HueSliderWidget {
         float target = dragging ? 1.0f : (hovered ? 0.55f : 0.0f);
         emphasisAnim = GlassRenderer.approach(emphasisAnim, target, dtSeconds, 0.04f);
 
-        Identifier hueId = textures.getHueTexture(rect.width(), rect.height());
-        if (hueId != null) {
+        ColorWheelTextures.TextureHandle handle = textures.getHueTexture(
+                rect.width(),
+                rect.height(),
+                glass.getPixelScale()
+        );
+        if (handle != null) {
             graphics.blit(
                     RenderPipelines.GUI_TEXTURED,
-                    hueId,
+                    handle.id(),
                     rect.x(),
                     rect.y(),
                     0.0f,
                     0.0f,
                     rect.width(),
                     rect.height(),
-                    rect.width(),
-                    rect.height()
+                    handle.texWidth(),
+                    handle.texHeight(),
+                    handle.texWidth(),
+                    handle.texHeight(),
+                    0xFFFFFFFF
             );
         }
 
         int borderRadius = Math.max(1, Math.min(GlassRenderer.RADIUS_SWATCH, rect.height() / 2));
-        int borderColor = ColorUtils.lerpArgb(0x2EFFFFFF, 0x62FFFFFF, emphasisAnim);
+        int borderColor = ColorUtils.lerpArgb(0x2CFFFFFF, 0x66FFFFFF, emphasisAnim);
         glass.drawRoundedBorder(graphics, rect.x(), rect.y(), rect.width(), rect.height(), borderRadius, borderColor);
 
         float cx = rect.x() + normalizedPos * Math.max(0, rect.width() - 1);

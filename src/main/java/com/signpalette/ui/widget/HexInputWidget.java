@@ -8,7 +8,6 @@ import com.signpalette.ui.render.GlassRenderer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
-import net.minecraft.client.gui.font.TextFieldHelper;
 import net.minecraft.client.input.CharacterEvent;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.network.chat.Component;
@@ -20,8 +19,8 @@ import java.util.Optional;
 import java.util.function.Consumer;
 
 /**
- * Row containing the active color preview swatch, editable 6-digit Hex box (with fixed {@code &#} prefix),
- * and pure-Chinese "插入" button.
+ * Row containing the active color preview swatch (hidden automatically in ultra-compact gradient mode),
+ * editable 6-digit Hex box (with fixed {@code &#} prefix), and primary action button ("插入" / "应用渐变").
  */
 public final class HexInputWidget {
 
@@ -39,9 +38,9 @@ public final class HexInputWidget {
     private float previewHoverAnim;
     private float inputHoverAnim;
     private float inputFocusAnim;
-    private float insertHoverAnim;
-    private float insertPressAnim;
-    private boolean insertPressed;
+    private float actionHoverAnim;
+    private float actionPressAnim;
+    private boolean actionPressed;
 
     public boolean isFocused() {
         return focused;
@@ -59,7 +58,6 @@ public final class HexInputWidget {
         this.selectingWithMouse = false;
         this.blinkStartMillis = Util.getMillis();
         if (!focus) {
-            // Revert incomplete input back to the current valid picker hex
             Optional<String> valid = ColorUtils.normalizeHex(buffer, uppercaseHex);
             if (valid.isPresent()) {
                 this.syncedHex = valid.get().toLowerCase(Locale.ROOT);
@@ -86,22 +84,22 @@ public final class HexInputWidget {
             Font font,
             PaletteLayout.Rect previewRect,
             PaletteLayout.Rect inputRect,
-            PaletteLayout.Rect insertRect,
+            PaletteLayout.Rect actionRect,
             double mouseX,
             double mouseY,
             boolean doubleClick,
             boolean uppercaseHex,
-            Runnable onInsert
+            Runnable onAction
     ) {
-        if (previewRect.contains(mouseX, mouseY)) {
+        if (!previewRect.isEmpty() && previewRect.contains(mouseX, mouseY)) {
             setFocused(false, uppercaseHex);
-            onInsert.run();
+            onAction.run();
             return true;
         }
-        if (insertRect.contains(mouseX, mouseY)) {
-            insertPressed = true;
+        if (actionRect.contains(mouseX, mouseY)) {
+            actionPressed = true;
             setFocused(false, uppercaseHex);
-            onInsert.run();
+            onAction.run();
             return true;
         }
         if (inputRect.contains(mouseX, mouseY)) {
@@ -134,7 +132,7 @@ public final class HexInputWidget {
 
     public void mouseReleased() {
         this.selectingWithMouse = false;
-        this.insertPressed = false;
+        this.actionPressed = false;
     }
 
     public boolean keyPressed(
@@ -142,7 +140,7 @@ public final class HexInputWidget {
             KeyEvent event,
             boolean uppercaseHex,
             Consumer<Integer> onValidRgbEdited,
-            Runnable onConfirmInsert
+            Runnable onConfirmAction
     ) {
         if (!focused) {
             return false;
@@ -161,7 +159,7 @@ public final class HexInputWidget {
                 this.buffer = valid.get();
                 onValidRgbEdited.accept(ColorUtils.hexToRgb(syncedHex));
                 setFocused(false, uppercaseHex);
-                onConfirmInsert.run();
+                onConfirmAction.run();
             } else {
                 setFocused(false, uppercaseHex);
             }
@@ -176,27 +174,26 @@ public final class HexInputWidget {
             String selected = getSelectedText();
             if (!selected.isEmpty()) {
                 String copyText = selected.length() == MAX_HEX_CHARS ? PREFIX + selected : selected;
-                TextFieldHelper.setClipboardContents(minecraft, copyText);
+                minecraft.keyboardHandler.setClipboard(copyText);
             } else if (ColorUtils.isValidHex6(buffer)) {
-                TextFieldHelper.setClipboardContents(minecraft, PREFIX + formatCase(buffer, uppercaseHex));
+                minecraft.keyboardHandler.setClipboard(PREFIX + formatCase(buffer, uppercaseHex));
             }
             return true;
         }
         if (event.isCut()) {
             String selected = getSelectedText();
             if (!selected.isEmpty()) {
-                TextFieldHelper.setClipboardContents(minecraft, selected);
+                minecraft.keyboardHandler.setClipboard(selected);
                 deleteSelection();
                 notifyIfValid(onValidRgbEdited);
             }
             return true;
         }
         if (event.isPaste()) {
-            String clip = TextFieldHelper.getClipboardContents(minecraft);
+            String clip = minecraft.keyboardHandler.getClipboard();
             String cleaned = formatCase(ColorUtils.sanitizeHexInput(clip), uppercaseHex);
             if (!cleaned.isEmpty()) {
                 if (cleaned.length() == MAX_HEX_CHARS && !hasSelection()) {
-                    // Pasting a full 6-digit color replaces the whole box cleanly
                     buffer = cleaned;
                     cursorPos = buffer.length();
                     selectionAnchor = cursorPos;
@@ -286,7 +283,6 @@ public final class HexInputWidget {
                 this.blinkStartMillis = Util.getMillis();
                 notifyIfValid(onValidRgbEdited);
             }
-            // Silently ignore '&' and '#' so users typing "&#eeaa6b" directly get seamless input
         }
         return true;
     }
@@ -297,18 +293,19 @@ public final class HexInputWidget {
             GlassRenderer glass,
             PaletteLayout.Rect previewRect,
             PaletteLayout.Rect inputRect,
-            PaletteLayout.Rect insertRect,
+            PaletteLayout.Rect actionRect,
             int currentRgb,
+            boolean gradientMode,
             boolean uppercaseHex,
             int mouseX,
             int mouseY,
             float dtSeconds
     ) {
-        boolean previewHovered = previewRect.contains(mouseX, mouseY);
+        boolean previewHovered = !previewRect.isEmpty() && previewRect.contains(mouseX, mouseY);
         boolean inputHovered = inputRect.contains(mouseX, mouseY);
-        boolean insertHovered = insertRect.contains(mouseX, mouseY);
+        boolean actionHovered = actionRect.contains(mouseX, mouseY);
 
-        if (previewHovered || insertHovered) {
+        if (previewHovered || actionHovered) {
             graphics.requestCursor(CursorTypes.POINTING_HAND);
         } else if (inputHovered) {
             graphics.requestCursor(CursorTypes.IBEAM);
@@ -317,43 +314,46 @@ public final class HexInputWidget {
         previewHoverAnim = GlassRenderer.approach(previewHoverAnim, previewHovered ? 1.0f : 0.0f, dtSeconds, 0.042f);
         inputHoverAnim = GlassRenderer.approach(inputHoverAnim, inputHovered ? 1.0f : 0.0f, dtSeconds, 0.042f);
         inputFocusAnim = GlassRenderer.approach(inputFocusAnim, focused ? 1.0f : 0.0f, dtSeconds, 0.038f);
-        insertHoverAnim = GlassRenderer.approach(insertHoverAnim, insertHovered ? 1.0f : 0.0f, dtSeconds, 0.042f);
-        insertPressAnim = GlassRenderer.approach(insertPressAnim, insertPressed ? 1.0f : 0.0f, dtSeconds, 0.03f);
+        actionHoverAnim = GlassRenderer.approach(actionHoverAnim, actionHovered ? 1.0f : 0.0f, dtSeconds, 0.042f);
+        actionPressAnim = GlassRenderer.approach(actionPressAnim, actionPressed ? 1.0f : 0.0f, dtSeconds, 0.03f);
 
-        // 1. Current color preview swatch
-        glass.drawSwatch(graphics, previewRect, GlassRenderer.RADIUS_SWATCH, currentRgb, previewHoverAnim, 0.0f, false);
-        if (previewHovered) {
-            String code = PREFIX + ColorUtils.rgbToHex(currentRgb, uppercaseHex);
-            Component tip = Component.translatable(
-                    "signpalette.tooltip.current_color",
-                    Component.literal(code).withStyle(Style.EMPTY.withColor(PresetColorGrid.readableTooltipRgb(currentRgb)))
-            );
-            graphics.setTooltipForNextFrame(font, tip, mouseX, mouseY);
+        // 1. Optional active color preview swatch
+        if (!previewRect.isEmpty()) {
+            glass.drawSwatch(graphics, previewRect, GlassRenderer.RADIUS_SWATCH, currentRgb, previewHoverAnim, 0.0f, false);
+            if (previewHovered) {
+                String code = PREFIX + ColorUtils.rgbToHex(currentRgb, uppercaseHex);
+                Component styled = Component.literal(code).withStyle(Style.EMPTY.withColor(PresetColorGrid.readableTooltipRgb(currentRgb)));
+                Component tip = Component.translatable(
+                        gradientMode ? "signpalette.tooltip.current_gradient_slot" : "signpalette.tooltip.current_color",
+                        styled
+                );
+                graphics.setTooltipForNextFrame(font, tip, mouseX, mouseY);
+            }
         }
 
-        // 2. Editable Hex box
+        // 2. Editable recessed translucent glass Hex input
         boolean invalidPartial = focused && !ColorUtils.isValidHex6(buffer);
-        int inputFill = ColorUtils.lerpArgb(0x1E0A0C10, 0x36101319, Math.max(inputHoverAnim * 0.5f, inputFocusAnim));
-        int idleBorder = ColorUtils.lerpArgb(0x26FFFFFF, 0x4CFFFFFF, inputHoverAnim);
-        int activeBorder = invalidPartial ? 0xB8FF7675 : 0xD2FFFFFF;
+        int inputFill = ColorUtils.lerpArgb(0x2806080C, 0x420B0E14, Math.max(inputHoverAnim * 0.45f, inputFocusAnim));
+        int idleBorder = ColorUtils.lerpArgb(0x24FFFFFF, 0x4EFFFFFF, inputHoverAnim);
+        int activeBorder = invalidPartial ? 0xBAFF8A80 : 0xDCFFFFFF;
         int inputBorder = ColorUtils.lerpArgb(idleBorder, activeBorder, inputFocusAnim);
         glass.drawRoundedCard(graphics, inputRect, GlassRenderer.RADIUS_CONTROL, inputFill, inputBorder);
 
-        int padX = 4;
+        int padX = inputRect.width() < 60 ? 3 : 4;
         int textX = inputRect.x() + padX;
         int textY = inputRect.y() + (inputRect.height() - font.lineHeight) / 2 + 1;
         int prefixW = font.width(PREFIX);
         int hexX = textX + prefixW;
 
-        graphics.enableScissor(inputRect.x() + 2, inputRect.y() + 1, inputRect.right() - 2, inputRect.bottom() - 1);
-        graphics.text(font, PREFIX, textX, textY, focused ? 0x99FFFFFF : 0x72FFFFFF, false);
+        graphics.enableScissor(inputRect.x() + 2, inputRect.y() + 1, Math.max(inputRect.x() + 2, inputRect.right() - 2), inputRect.bottom() - 1);
+        graphics.text(font, PREFIX, textX, textY, focused ? 0xA0FFFFFF : 0x70FFFFFF, false);
 
         if (focused && hasSelection()) {
             int s0 = Math.min(cursorPos, selectionAnchor);
             int s1 = Math.max(cursorPos, selectionAnchor);
             int x0 = hexX + font.width(buffer.substring(0, s0));
             int x1 = hexX + font.width(buffer.substring(0, s1));
-            graphics.fill(x0, textY - 1, x1, textY + font.lineHeight, 0x5588B4FF);
+            graphics.fill(x0, textY - 1, x1, textY + font.lineHeight, 0x4CFFFFFF);
         }
 
         String displayHex = focused ? buffer : formatCase(syncedHex, uppercaseHex);
@@ -361,7 +361,7 @@ public final class HexInputWidget {
 
         if (focused && ((Util.getMillis() - blinkStartMillis) / 500L) % 2L == 0L) {
             int caretX = hexX + font.width(buffer.substring(0, Math.min(cursorPos, buffer.length())));
-            graphics.fill(caretX, textY - 1, caretX + 1, textY + font.lineHeight - 1, 0xF2FFFFFF);
+            graphics.fill(caretX, textY - 1, caretX + 1, textY + font.lineHeight - 1, 0xF4FFFFFF);
         }
         graphics.disableScissor();
 
@@ -369,29 +369,38 @@ public final class HexInputWidget {
             graphics.setTooltipForNextFrame(font, Component.translatable("signpalette.tooltip.hex_input"), mouseX, mouseY);
         }
 
-        // 3. Pure-Chinese "插入" button
-        int btnFill = ColorUtils.lerpArgb(0x28FFFFFF, 0x44FFFFFF, insertHoverAnim);
-        btnFill = ColorUtils.lerpArgb(btnFill, 0x18FFFFFF, insertPressAnim);
-        int btnBorder = ColorUtils.lerpArgb(0x3DFFFFFF, 0x8AFFFFFF, insertHoverAnim);
-        glass.drawRoundedCard(graphics, insertRect, GlassRenderer.RADIUS_CONTROL, btnFill, btnBorder);
+        // 3. Primary pure-Chinese action button ("插入" in solid mode / "应用渐变" in gradient mode)
+        glass.drawGlassButton(
+                graphics,
+                actionRect,
+                GlassRenderer.RADIUS_CONTROL,
+                actionHoverAnim,
+                actionPressAnim,
+                false,
+                false,
+                true,
+                0.28f + actionHoverAnim * 0.14f
+        );
 
-        Component insertLabel = Component.translatable("signpalette.button.insert");
-        int labelY = insertRect.y() + (insertRect.height() - font.lineHeight) / 2 + 1;
-        graphics.centeredText(font, insertLabel, insertRect.centerX(), labelY, 0xF5FFFFFF);
+        Component actionLabel = Component.translatable(
+                gradientMode ? "signpalette.button.apply_gradient" : "signpalette.button.insert"
+        );
+        int labelY = actionRect.y() + (actionRect.height() - font.lineHeight) / 2 + 1;
+        graphics.enableScissor(actionRect.x() + 1, actionRect.y() + 1, Math.max(actionRect.x() + 1, actionRect.right() - 1), actionRect.bottom() - 1);
+        graphics.centeredText(font, actionLabel, actionRect.centerX(), labelY, 0xF7FFFFFF);
+        graphics.disableScissor();
 
-        if (insertHovered) {
-            String code = PREFIX + ColorUtils.rgbToHex(currentRgb, uppercaseHex);
-            graphics.setTooltipForNextFrame(
-                    font,
-                    Component.translatable("signpalette.tooltip.insert_color", code),
-                    mouseX,
-                    mouseY
-            );
+        if (actionHovered) {
+            Component tip = gradientMode
+                    ? Component.translatable("signpalette.tooltip.apply_gradient")
+                    : Component.translatable("signpalette.tooltip.insert_color", PREFIX + ColorUtils.rgbToHex(currentRgb, uppercaseHex));
+            graphics.setTooltipForNextFrame(font, tip, mouseX, mouseY);
         }
     }
 
     private int indexAtMouseX(Font font, PaletteLayout.Rect inputRect, double mouseX) {
-        int hexX = inputRect.x() + 4 + font.width(PREFIX);
+        int padX = inputRect.width() < 60 ? 3 : 4;
+        int hexX = inputRect.x() + padX + font.width(PREFIX);
         double rel = mouseX - hexX;
         if (rel <= 0) {
             return 0;

@@ -3,6 +3,7 @@ package com.signpalette.config;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.signpalette.logic.ColorUtils;
+import com.signpalette.logic.GradientEngine;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -38,6 +39,8 @@ public final class SignPaletteConfig {
     private boolean smartStyleOrder = true;
     private boolean ignoreFormatCodesInLineWidth = true;
     private boolean panelCollapsed = false;
+    private String gradientStartColor = GradientEngine.DEFAULT_START_HEX;
+    private String gradientEndColor = GradientEngine.DEFAULT_END_HEX;
     private List<String> recentColors = new ArrayList<>(DEFAULT_RECENT_COLORS);
 
     private transient Path backingPath;
@@ -91,6 +94,14 @@ public final class SignPaletteConfig {
             if (raw.panelCollapsed != null) {
                 config.panelCollapsed = raw.panelCollapsed;
             }
+            if (raw.gradientStartColor != null) {
+                ColorUtils.normalizeHex(raw.gradientStartColor, false)
+                        .ifPresent(hex -> config.gradientStartColor = hex);
+            }
+            if (raw.gradientEndColor != null) {
+                ColorUtils.normalizeHex(raw.gradientEndColor, false)
+                        .ifPresent(hex -> config.gradientEndColor = hex);
+            }
             if (raw.recentColors != null) {
                 config.recentColors = sanitizeRecentColors(raw.recentColors);
             }
@@ -130,6 +141,8 @@ public final class SignPaletteConfig {
             raw.smartStyleOrder = this.smartStyleOrder;
             raw.ignoreFormatCodesInLineWidth = this.ignoreFormatCodesInLineWidth;
             raw.panelCollapsed = this.panelCollapsed;
+            raw.gradientStartColor = this.gradientStartColor;
+            raw.gradientEndColor = this.gradientEndColor;
             raw.recentColors = new ArrayList<>(this.recentColors);
 
             Path temp = targetPath.resolveSibling(targetPath.getFileName() + ".tmp");
@@ -223,6 +236,22 @@ public final class SignPaletteConfig {
         this.panelCollapsed = panelCollapsed;
     }
 
+    public String getGradientStartColor() {
+        return gradientStartColor;
+    }
+
+    public void setGradientStartColor(String rawHex) {
+        ColorUtils.normalizeHex(rawHex, false).ifPresent(hex -> this.gradientStartColor = hex);
+    }
+
+    public String getGradientEndColor() {
+        return gradientEndColor;
+    }
+
+    public void setGradientEndColor(String rawHex) {
+        ColorUtils.normalizeHex(rawHex, false).ifPresent(hex -> this.gradientEndColor = hex);
+    }
+
     public List<String> getRecentColors() {
         return Collections.unmodifiableList(recentColors);
     }
@@ -248,6 +277,8 @@ public final class SignPaletteConfig {
         Boolean smartStyleOrder;
         Boolean ignoreFormatCodesInLineWidth;
         Boolean panelCollapsed;
+        String gradientStartColor;
+        String gradientEndColor;
         List<String> recentColors;
     }
 }

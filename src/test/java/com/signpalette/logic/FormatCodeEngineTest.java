@@ -173,4 +173,27 @@ class FormatCodeEngineTest {
         assertFalse(blockedStyle.changed());
         assertEquals(maxLen, blockedStyle.text());
     }
+
+    @Test
+    void prepareCopyPreservesRawCodesAndTrimsTrailingBlankLines() {
+        assertEquals(Optional.empty(), FormatCodeEngine.prepareLineForCopy(null));
+        assertEquals(Optional.empty(), FormatCodeEngine.prepareLineForCopy(""));
+        assertEquals(Optional.of("&#eeaa6b&l标题"), FormatCodeEngine.prepareLineForCopy("&#eeaa6b&l标题"));
+
+        assertEquals(Optional.empty(), FormatCodeEngine.prepareAllLinesForCopy(null));
+        assertEquals(Optional.empty(), FormatCodeEngine.prepareAllLinesForCopy(new String[]{"", "   ", "", ""}));
+        assertEquals(
+                Optional.of("&#ff6b6b第一行"),
+                FormatCodeEngine.prepareAllLinesForCopy(new String[]{"&#ff6b6b第一行", "", "  ", ""})
+        );
+        // Preserves intermediate empty line while trimming trailing blanks
+        assertEquals(
+                Optional.of("第一行\n\n&l第三行"),
+                FormatCodeEngine.prepareAllLinesForCopy(new String[]{"第一行", "", "&l第三行", "   "})
+        );
+        assertEquals(
+                Optional.of("1\n2\n3\n4"),
+                FormatCodeEngine.prepareAllLinesForCopy(new String[]{"1", "2", "3", "4"})
+        );
+    }
 }

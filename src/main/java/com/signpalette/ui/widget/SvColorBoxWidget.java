@@ -7,7 +7,6 @@ import com.signpalette.ui.render.ColorWheelTextures;
 import com.signpalette.ui.render.GlassRenderer;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.renderer.RenderPipelines;
-import net.minecraft.resources.Identifier;
 
 /**
  * Interactive 2D Saturation (X: 0 -> 1) / Value (Y: 1 -> 0) color selection box.
@@ -41,7 +40,7 @@ public final class SvColorBoxWidget {
             boolean dragging,
             float dtSeconds
     ) {
-        if (rect.width() <= 0 || rect.height() <= 0) {
+        if (rect.isEmpty()) {
             return;
         }
         boolean hovered = rect.contains(mouseX, mouseY);
@@ -52,23 +51,31 @@ public final class SvColorBoxWidget {
         float target = dragging ? 1.0f : (hovered ? 0.65f : 0.0f);
         hoverAnim = GlassRenderer.approach(hoverAnim, target, dtSeconds, 0.042f);
 
-        Identifier svId = textures.getSvTexture(rect.width(), rect.height(), hue);
-        if (svId != null) {
+        ColorWheelTextures.TextureHandle handle = textures.getSvTexture(
+                rect.width(),
+                rect.height(),
+                glass.getPixelScale(),
+                hue
+        );
+        if (handle != null) {
             graphics.blit(
                     RenderPipelines.GUI_TEXTURED,
-                    svId,
+                    handle.id(),
                     rect.x(),
                     rect.y(),
                     0.0f,
                     0.0f,
                     rect.width(),
                     rect.height(),
-                    rect.width(),
-                    rect.height()
+                    handle.texWidth(),
+                    handle.texHeight(),
+                    handle.texWidth(),
+                    handle.texHeight(),
+                    0xFFFFFFFF
             );
         }
 
-        int borderColor = ColorUtils.lerpArgb(0x30FFFFFF, 0x7AFFFFFF, hoverAnim);
+        int borderColor = ColorUtils.lerpArgb(0x2EFFFFFF, 0x7AFFFFFF, hoverAnim);
         glass.drawRoundedBorder(graphics, rect.x(), rect.y(), rect.width(), rect.height(), GlassRenderer.RADIUS_SWATCH, borderColor);
 
         float cx = rect.x() + ColorUtils.clamp(saturation, 0.0f, 1.0f) * Math.max(0, rect.width() - 1);

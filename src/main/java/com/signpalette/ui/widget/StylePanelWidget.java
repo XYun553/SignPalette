@@ -1,7 +1,6 @@
 package com.signpalette.ui.widget;
 
 import com.mojang.blaze3d.platform.cursor.CursorTypes;
-import com.signpalette.logic.ColorUtils;
 import com.signpalette.logic.SignTextParser;
 import com.signpalette.ui.PaletteLayout;
 import com.signpalette.ui.render.GlassRenderer;
@@ -9,50 +8,81 @@ import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.Style;
+import net.minecraft.util.Util;
 
 import java.util.List;
 import java.util.function.Consumer;
 
 /**
- * Right-side frosted glass panel holding pure-Chinese text style buttons with live self-styled previews,
- * plus line-format clearing and panel-collapse shortcuts.
+ * Refactored right-side liquid-frosted-glass panel organized into 3 airy 2-column sections:
+ * <ol>
+ *   <li><b>文本样式</b>: 2×2 grid ({@code 加粗 | 斜体}, {@code 下划线 | 删除线}) + 2-column row ({@code 乱码特效 | 重置样式}).</li>
+ *   <li><b>内容复制</b>: 2-column row ({@code 复制本行 | 复制全文}) with 1.5s {@code 已复制 ✓} highlight feedback.</li>
+ *   <li><b>快捷操作</b>: 2-column row ({@code 清除格式 | 隐藏面板}) with lighter secondary visual weight.</li>
+ * </ol>
  */
 public final class StylePanelWidget {
 
-    public record StyleEntry(char code, String labelKey, String tooltipKey, Style labelStyle, boolean isReset) {
+    private static final long COPY_FEEDBACK_MS = 1500L;
+    private static final long COPY_FADE_OUT_MS = 280L;
+
+    public record StyleEntry(char code, String labelKey, String tooltipKey, Style labelStyle) {
     }
 
     private static final List<StyleEntry> ENTRIES = List.of(
             new StyleEntry('l', "signpalette.style.bold", "signpalette.tooltip.style.bold",
-                    Style.EMPTY.withBold(true), false),
+                    Style.EMPTY.withBold(true)),
             new StyleEntry('o', "signpalette.style.italic", "signpalette.tooltip.style.italic",
-                    Style.EMPTY.withItalic(true), false),
+                    Style.EMPTY.withItalic(true)),
             new StyleEntry('n', "signpalette.style.underline", "signpalette.tooltip.style.underline",
-                    Style.EMPTY.withUnderlined(true), false),
+                    Style.EMPTY.withUnderlined(true)),
             new StyleEntry('m', "signpalette.style.strikethrough", "signpalette.tooltip.style.strikethrough",
-                    Style.EMPTY.withStrikethrough(true), false),
+                    Style.EMPTY.withStrikethrough(true)),
             new StyleEntry('k', "signpalette.style.obfuscated", "signpalette.tooltip.style.obfuscated",
-                    Style.EMPTY, false),
+                    Style.EMPTY),
             new StyleEntry('r', "signpalette.style.reset", "signpalette.tooltip.style.reset",
-                    Style.EMPTY, true)
+                    Style.EMPTY)
     );
 
     private final float[] styleHover = new float[ENTRIES.size()];
     private final float[] stylePress = new float[ENTRIES.size()];
+
+    private float copyLineHover;
+    private float copyLinePress;
+    private float copyLineGlow;
+    private long copyLineUntilMs;
+
+    private float copyAllHover;
+    private float copyAllPress;
+    private float copyAllGlow;
+    private long copyAllUntilMs;
+
     private float clearHover;
     private float clearPress;
     private float collapseHover;
     private float collapsePress;
 
     private int pressedStyleIndex = -1;
+    private boolean copyLinePressed;
+    private boolean copyAllPressed;
     private boolean clearPressed;
     private boolean collapsePressed;
+
+    public void triggerCopyLineFeedback() {
+        this.copyLineUntilMs = Util.getMillis() + COPY_FEEDBACK_MS;
+    }
+
+    public void triggerCopyAllFeedback() {
+        this.copyAllUntilMs = Util.getMillis() + COPY_FEEDBACK_MS;
+    }
 
     public boolean mouseClicked(
             PaletteLayout layout,
             double mouseX,
             double mouseY,
             Consumer<Character> onStyleClicked,
+            Runnable onCopyLine,
+            Runnable onCopyAll,
             Runnable onClearLine,
             Runnable onCollapsePanel
     ) {
@@ -63,6 +93,16 @@ public final class StylePanelWidget {
                 onStyleClicked.accept(ENTRIES.get(i).code());
                 return true;
             }
+        }
+        if (layout.copyLineButton().contains(mouseX, mouseY)) {
+            copyLinePressed = true;
+            onCopyLine.run();
+            return true;
+        }
+        if (layout.copyAllButton().contains(mouseX, mouseY)) {
+            copyAllPressed = true;
+            onCopyAll.run();
+            return true;
         }
         if (layout.clearLineButton().contains(mouseX, mouseY)) {
             clearPressed = true;
@@ -79,6 +119,8 @@ public final class StylePanelWidget {
 
     public void mouseReleased() {
         pressedStyleIndex = -1;
+        copyLinePressed = false;
+        copyAllPressed = false;
         clearPressed = false;
         collapsePressed = false;
     }
@@ -94,18 +136,19 @@ public final class StylePanelWidget {
             int mouseY,
             float dtSeconds
     ) {
-        PaletteLayout.Rect panel = layout.rightPanel();
-        graphics.centeredText(
-                font,
-                Component.translatable("signpalette.panel.styles"),
-                panel.centerX(),
-                layout.rightTitleY(),
-                0xCCFFFFFF
-        );
+        if (layout.rightPanel().isEmpty()) {
+            return;
+        }
+        int headerX = layout.styleButtons()[0].x() + 1;
+        int divX = layout.styleButtons()[0].x();
+        int divW = layout.styleButtons()[1].right() - divX;
+        long nowMs = Util.getMillis();
+
+        // --- Section 1: 文本样式 ---
+        graphics.text(font, Component.translatable("signpalette.panel.styles"), headerX, layout.styleHeaderY(), 0x99FFFFFF, false);
 
         ActiveStyles active = computeActiveStylesAtCursor(currentLine, cursorPos);
         PaletteLayout.Rect[] buttons = layout.styleButtons();
-
         for (int i = 0; i < ENTRIES.size() && i < buttons.length; i++) {
             StyleEntry entry = ENTRIES.get(i);
             PaletteLayout.Rect rect = buttons[i];
@@ -126,42 +169,94 @@ public final class StylePanelWidget {
                 default -> false;
             };
 
-            int idleFill = entry.isReset() ? 0x18F28B82 : (isActive ? 0x2FFFFFFF : 0x1AFFFFFF);
-            int hoverFill = entry.isReset() ? 0x32F28B82 : (isActive ? 0x42FFFFFF : 0x30FFFFFF);
-            int fill = ColorUtils.lerpArgb(idleFill, hoverFill, styleHover[i]);
-            fill = ColorUtils.lerpArgb(fill, 0x12000000, stylePress[i] * 0.65f);
-
-            int idleBorder = entry.isReset() ? 0x36F28B82 : (isActive ? 0xD9FFFFFF : 0x22FFFFFF);
-            int hoverBorder = entry.isReset() ? 0x7AF28B82 : (isActive ? 0xF2FFFFFF : 0x5CFFFFFF);
-            int border = ColorUtils.lerpArgb(idleBorder, hoverBorder, styleHover[i]);
-
-            glass.drawRoundedCard(graphics, rect, GlassRenderer.RADIUS_CONTROL, fill, border);
-
-            // Tiny subtle accent indicator on the left when style is active or reset
-            if (isActive && rect.height() >= 12) {
-                int dotH = Math.max(4, rect.height() - 8);
-                int dotY = rect.y() + (rect.height() - dotH) / 2;
-                graphics.fill(rect.x() + 3, dotY, rect.x() + 5, dotY + dotH, 0xE6FFFFFF);
-            } else if (entry.isReset() && rect.height() >= 12) {
-                int dotY = rect.centerY() - 1;
-                graphics.fill(rect.x() + 4, dotY, rect.x() + 6, dotY + 2, 0xCCF29A8E);
-            }
+            // Unified pure translucent glass (zero muddy brown-red bg or red dots on Reset)
+            glass.drawGlassButton(
+                    graphics,
+                    rect,
+                    GlassRenderer.RADIUS_CONTROL,
+                    styleHover[i],
+                    stylePress[i],
+                    isActive,
+                    false,
+                    true,
+                    0.0f
+            );
 
             Component label = Component.translatable(entry.labelKey()).withStyle(entry.labelStyle());
-            int textColor = entry.isReset() ? 0xFFF7CDC6 : 0xF2FFFFFF;
-            int textY = rect.y() + (rect.height() - font.lineHeight) / 2 + 1;
-            graphics.centeredText(font, label, rect.centerX(), textY, textColor);
+            int textColor = isActive ? 0xFFFFFFFF : (hovered ? 0xFAFFFFFF : 0xEBFFFFFF);
+            drawCenteredClipped(graphics, font, rect, label, textColor);
 
             if (hovered) {
                 graphics.setTooltipForNextFrame(font, Component.translatable(entry.tooltipKey()), mouseX, mouseY);
             }
         }
 
-        // Hairline separator
-        int divPad = layout.isCompact() ? 7 : 10;
-        glass.drawHairlineDivider(graphics, panel.x() + divPad, layout.rightDividerY(), panel.width() - divPad * 2, 0x28);
+        glass.drawHairlineDivider(graphics, divX, layout.divider1Y(), divW, 0x24);
 
-        // Clear current line formatting button
+        // --- Section 2: 内容复制 ---
+        graphics.text(font, Component.translatable("signpalette.section.copy"), headerX, layout.copyHeaderY(), 0x99FFFFFF, false);
+
+        PaletteLayout.Rect copyLineRect = layout.copyLineButton();
+        boolean copyLineHovered = copyLineRect.contains(mouseX, mouseY);
+        if (copyLineHovered) {
+            graphics.requestCursor(CursorTypes.POINTING_HAND);
+        }
+        boolean lineCopied = nowMs < copyLineUntilMs;
+        float lineGlowTarget = computeFeedbackTarget(nowMs, copyLineUntilMs);
+        copyLineHover = GlassRenderer.approach(copyLineHover, copyLineHovered ? 1.0f : 0.0f, dtSeconds, 0.042f);
+        copyLinePress = GlassRenderer.approach(copyLinePress, copyLinePressed ? 1.0f : 0.0f, dtSeconds, 0.03f);
+        copyLineGlow = GlassRenderer.approach(copyLineGlow, lineGlowTarget, dtSeconds, 0.038f);
+
+        glass.drawGlassButton(
+                graphics,
+                copyLineRect,
+                GlassRenderer.RADIUS_CONTROL,
+                copyLineHover,
+                copyLinePress,
+                false,
+                false,
+                true,
+                copyLineGlow
+        );
+        Component copyLineLabel = Component.translatable(lineCopied ? "signpalette.button.copied" : "signpalette.button.copy_line");
+        drawCenteredClipped(graphics, font, copyLineRect, copyLineLabel, lineCopied ? 0xFFFFFFFF : 0xEBFFFFFF);
+        if (copyLineHovered) {
+            graphics.setTooltipForNextFrame(font, Component.translatable("signpalette.tooltip.copy_line"), mouseX, mouseY);
+        }
+
+        PaletteLayout.Rect copyAllRect = layout.copyAllButton();
+        boolean copyAllHovered = copyAllRect.contains(mouseX, mouseY);
+        if (copyAllHovered) {
+            graphics.requestCursor(CursorTypes.POINTING_HAND);
+        }
+        boolean allCopied = nowMs < copyAllUntilMs;
+        float allGlowTarget = computeFeedbackTarget(nowMs, copyAllUntilMs);
+        copyAllHover = GlassRenderer.approach(copyAllHover, copyAllHovered ? 1.0f : 0.0f, dtSeconds, 0.042f);
+        copyAllPress = GlassRenderer.approach(copyAllPress, copyAllPressed ? 1.0f : 0.0f, dtSeconds, 0.03f);
+        copyAllGlow = GlassRenderer.approach(copyAllGlow, allGlowTarget, dtSeconds, 0.038f);
+
+        glass.drawGlassButton(
+                graphics,
+                copyAllRect,
+                GlassRenderer.RADIUS_CONTROL,
+                copyAllHover,
+                copyAllPress,
+                false,
+                false,
+                true,
+                copyAllGlow
+        );
+        Component copyAllLabel = Component.translatable(allCopied ? "signpalette.button.copied" : "signpalette.button.copy_all");
+        drawCenteredClipped(graphics, font, copyAllRect, copyAllLabel, allCopied ? 0xFFFFFFFF : 0xEBFFFFFF);
+        if (copyAllHovered) {
+            graphics.setTooltipForNextFrame(font, Component.translatable("signpalette.tooltip.copy_all"), mouseX, mouseY);
+        }
+
+        glass.drawHairlineDivider(graphics, divX, layout.divider2Y(), divW, 0x20);
+
+        // --- Section 3: 快捷操作 (lighter visual weight) ---
+        graphics.text(font, Component.translatable("signpalette.section.actions"), headerX, layout.actionHeaderY(), 0x7EFFFFFF, false);
+
         boolean hasCodes = SignTextParser.hasFormatCodes(currentLine);
         PaletteLayout.Rect clearRect = layout.clearLineButton();
         boolean clearHovered = clearRect.contains(mouseX, mouseY);
@@ -171,14 +266,24 @@ public final class StylePanelWidget {
         clearHover = GlassRenderer.approach(clearHover, (clearHovered && hasCodes) ? 1.0f : 0.0f, dtSeconds, 0.042f);
         clearPress = GlassRenderer.approach(clearPress, clearPressed ? 1.0f : 0.0f, dtSeconds, 0.03f);
 
-        int clearFill = ColorUtils.lerpArgb(hasCodes ? 0x1AFFFFFF : 0x0EFFFFFF, 0x30FF9F89, clearHover);
-        clearFill = ColorUtils.lerpArgb(clearFill, 0x12000000, clearPress * 0.6f);
-        int clearBorder = ColorUtils.lerpArgb(hasCodes ? 0x26FFFFFF : 0x16FFFFFF, 0x6BFFB3A1, clearHover);
-        glass.drawRoundedCard(graphics, clearRect, GlassRenderer.RADIUS_CONTROL, clearFill, clearBorder);
-
-        Component clearLabel = Component.translatable("signpalette.button.clear_line");
-        int clearTextY = clearRect.y() + (clearRect.height() - font.lineHeight) / 2 + 1;
-        graphics.centeredText(font, clearLabel, clearRect.centerX(), clearTextY, hasCodes ? 0xEBFFFFFF : 0x6BFFFFFF);
+        glass.drawGlassButton(
+                graphics,
+                clearRect,
+                GlassRenderer.RADIUS_CONTROL,
+                clearHover,
+                clearPress,
+                false,
+                true,
+                hasCodes,
+                0.0f
+        );
+        drawCenteredClipped(
+                graphics,
+                font,
+                clearRect,
+                Component.translatable("signpalette.button.clear_line"),
+                hasCodes ? (clearHovered ? 0xF5FFFFFF : 0xD4FFFFFF) : 0x5EFFFFFF
+        );
         if (clearHovered) {
             Component tip = Component.translatable(
                     hasCodes ? "signpalette.tooltip.clear_line" : "signpalette.tooltip.clear_line_empty"
@@ -186,7 +291,6 @@ public final class StylePanelWidget {
             graphics.setTooltipForNextFrame(font, tip, mouseX, mouseY);
         }
 
-        // Hide panel button
         PaletteLayout.Rect hideRect = layout.collapseButton();
         boolean hideHovered = hideRect.contains(mouseX, mouseY);
         if (hideHovered) {
@@ -195,17 +299,51 @@ public final class StylePanelWidget {
         collapseHover = GlassRenderer.approach(collapseHover, hideHovered ? 1.0f : 0.0f, dtSeconds, 0.042f);
         collapsePress = GlassRenderer.approach(collapsePress, collapsePressed ? 1.0f : 0.0f, dtSeconds, 0.03f);
 
-        int hideFill = ColorUtils.lerpArgb(0x14FFFFFF, 0x2AFFFFFF, collapseHover);
-        hideFill = ColorUtils.lerpArgb(hideFill, 0x12000000, collapsePress * 0.6f);
-        int hideBorder = ColorUtils.lerpArgb(0x1EFFFFFF, 0x52FFFFFF, collapseHover);
-        glass.drawRoundedCard(graphics, hideRect, GlassRenderer.RADIUS_CONTROL, hideFill, hideBorder);
-
-        Component hideLabel = Component.translatable("signpalette.button.hide_panel");
-        int hideTextY = hideRect.y() + (hideRect.height() - font.lineHeight) / 2 + 1;
-        graphics.centeredText(font, hideLabel, hideRect.centerX(), hideTextY, 0xD9FFFFFF);
+        glass.drawGlassButton(
+                graphics,
+                hideRect,
+                GlassRenderer.RADIUS_CONTROL,
+                collapseHover,
+                collapsePress,
+                false,
+                true,
+                true,
+                0.0f
+        );
+        drawCenteredClipped(
+                graphics,
+                font,
+                hideRect,
+                Component.translatable("signpalette.button.hide_panel"),
+                hideHovered ? 0xF5FFFFFF : 0xD0FFFFFF
+        );
         if (hideHovered) {
             graphics.setTooltipForNextFrame(font, Component.translatable("signpalette.tooltip.hide_panel"), mouseX, mouseY);
         }
+    }
+
+    private static float computeFeedbackTarget(long nowMs, long untilMs) {
+        if (nowMs >= untilMs) {
+            return 0.0f;
+        }
+        long remaining = untilMs - nowMs;
+        if (remaining < COPY_FADE_OUT_MS) {
+            return remaining / (float) COPY_FADE_OUT_MS;
+        }
+        return 1.0f;
+    }
+
+    private static void drawCenteredClipped(
+            GuiGraphicsExtractor graphics,
+            Font font,
+            PaletteLayout.Rect rect,
+            Component text,
+            int color
+    ) {
+        int textY = rect.y() + (rect.height() - font.lineHeight) / 2 + 1;
+        graphics.enableScissor(rect.x() + 1, rect.y() + 1, Math.max(rect.x() + 1, rect.right() - 1), rect.bottom() - 1);
+        graphics.centeredText(font, text, rect.centerX(), textY, color);
+        graphics.disableScissor();
     }
 
     public record ActiveStyles(

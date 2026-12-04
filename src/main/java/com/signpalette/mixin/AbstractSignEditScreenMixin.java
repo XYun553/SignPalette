@@ -3,6 +3,7 @@ package com.signpalette.mixin;
 import com.signpalette.SignPaletteClient;
 import com.signpalette.logic.FormatCodeEngine;
 import com.signpalette.logic.SignTextParser;
+import com.signpalette.ui.PaletteLayout;
 import com.signpalette.ui.SignPaletteController;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.font.TextFieldHelper;
@@ -22,6 +23,7 @@ import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.ModifyArg;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
@@ -79,6 +81,20 @@ public abstract class AbstractSignEditScreenMixin extends Screen implements Sign
             );
         }
         this.signpalette$controller.updateLayout(this.width, this.height);
+    }
+
+    @ModifyArg(
+            method = "extractRenderState",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lnet/minecraft/client/gui/GuiGraphicsExtractor;centeredText(Lnet/minecraft/client/gui/Font;Lnet/minecraft/network/chat/Component;III)V"
+            ),
+            index = 3
+    )
+    private int signpalette$adjustTitleY(int originalY) {
+        return SignPaletteClient.getConfig().isLivePreviewBar()
+                ? PaletteLayout.TITLE_Y_WITH_PREVIEW
+                : originalY;
     }
 
     @Inject(method = "extractRenderState", at = @At("TAIL"))

@@ -201,6 +201,48 @@ public final class FormatCodeEngine {
     }
 
     /**
+     * Prepares a single sign line for clipboard copy (preserving raw format codes).
+     * Returns empty if the line is {@code null} or empty so the clipboard is not wiped needlessly.
+     */
+    public static Optional<String> prepareLineForCopy(String line) {
+        if (line == null || line.isEmpty()) {
+            return Optional.empty();
+        }
+        return Optional.of(line);
+    }
+
+    /**
+     * Joins all sign lines with {@code \n} (preserving raw format codes and internal blank lines),
+     * trimming trailing consecutive empty/whitespace-only lines.
+     * Returns empty when all lines are empty or blank so the system clipboard is not overwritten.
+     */
+    public static Optional<String> prepareAllLinesForCopy(String[] lines) {
+        if (lines == null || lines.length == 0) {
+            return Optional.empty();
+        }
+        int lastNonBlank = -1;
+        for (int i = lines.length - 1; i >= 0; i--) {
+            if (lines[i] != null && !lines[i].isBlank()) {
+                lastNonBlank = i;
+                break;
+            }
+        }
+        if (lastNonBlank < 0) {
+            return Optional.empty();
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i <= lastNonBlank; i++) {
+            if (i > 0) {
+                sb.append('\n');
+            }
+            if (lines[i] != null) {
+                sb.append(lines[i]);
+            }
+        }
+        return Optional.of(sb.toString());
+    }
+
+    /**
      * Returns whether {@code code} is one of {@code k, l, m, n, o, r} (case-insensitive).
      */
     public static boolean isValidStyleOrResetChar(char code) {
