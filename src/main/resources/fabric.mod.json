@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "id": "signpalette",
+  "version": "${version}",
+  "name": "告示牌调色板",
+  "description": "在告示牌编辑界面提供现代磨砂玻璃风格的连续取色盘、预设常用色、纯中文样式按钮与实时富文本预览。",
+  "authors": [
+    "SignPalette"
+  ],
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "com.signpalette.SignPaletteClient"
+    ]
+  },
+  "mixins": [
+    "signpalette.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=${loader_version}",
+    "minecraft": "~${minecraft_version}",
+    "java": ">=25",
+    "fabric-api": "*"
+  }
+}
