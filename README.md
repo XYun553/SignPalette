@@ -1,8 +1,8 @@
 # SignPalette（告示牌调色板）
 
-> **v2.0.0 · Minecraft 26.2 · Fabric 0.20.1 · Java 25 · 纯客户端 · MIT**
+> **v26.3.1 · Minecraft 26.3 · Fabric 0.20.1 · Java 25 · 纯客户端 · MIT**
 
-一个为 **Minecraft 26.2（Fabric）** 打造的纯客户端告示牌调色与排版增强 Mod。打开普通告示牌或悬挂式告示牌编辑界面时，会在两侧呈现高 DPI 抗锯齿的**液态磨砂玻璃（Liquid Frosted Glass）**纯中文工具面板，支持**单色连续取色**、**线性渐变色生成**、**单行/全文原样复制**、纯中文样式排版与实时彩色富文本预览。
+一个为 **Minecraft 26.3（Fabric）** 打造的纯客户端告示牌调色与排版增强 Mod。打开普通告示牌或悬挂式告示牌编辑界面时，会在两侧呈现高 DPI 抗锯齿的**液态磨砂玻璃（Liquid Frosted Glass）**纯中文工具面板，支持**单色连续取色**、**线性渐变色生成**、**单行/全文原样复制**、纯中文样式排版与实时彩色富文本预览。
 
 零服务端依赖，兼容原版及支持 `&#rrggbb` 与 `&` 格式代码的多人服务器插件生态（如 **EssentialsX / CMI / TAB** 等）。
 
@@ -45,7 +45,7 @@
 * **顶部实时富文本预览条**：启用时自动微调原版标题高度，与告示牌木板保留 `8px–10px` 清晰间距；所见即所得渲染当前编辑行，**悬停可预览全部 4 行完整彩色效果**。底层发往服务器的 `messages[]` 始终保持原始纯文本格式代码不变。
 
 ### 视觉与兼容性
-* **原生 HiDPI 抗锯齿 & 双后端安全**：按 `Window.getGuiScale()`（`1x–4x`）生成物理像素级解析 SDF 圆角面板、九宫格遮罩与取色光标，彻底消除高缩放下的圆角锯齿；100% 基于 MC 26.2 官方 `GuiGraphicsExtractor` 与缓存 `DynamicTexture`，**零原始 OpenGL / `RenderSystem` 调用**，兼容 OpenGL 与 Vulkan 后端。
+* **原生 HiDPI 抗锯齿 & 双后端安全**：按 `Window.getGuiScale()`（`1x–4x`）生成物理像素级解析 SDF 圆角面板、九宫格遮罩与取色光标，彻底消除高缩放下的圆角锯齿；100% 基于 MC 26.3 官方 `GuiGraphicsExtractor` 与缓存 `DynamicTexture`，**零原始 OpenGL / `RenderSystem` 调用**，兼容 OpenGL 与 Vulkan 后端。
 * **严格防重叠响应式布局**：同时支持普通落地/墙面告示牌与悬挂式告示牌；严格避开底部 `200px` 原版「完成 / 取消」按钮中心禁区及 `16px` 安全间隙（`±116px`），顶部预留 `>= 22px` 避开常见左上角 HUD，预览条宽度 `<= 196px` 且与两侧保持留白；超窄屏自动折叠。
 
 ---
@@ -54,13 +54,13 @@
 
 | 依赖项 | 要求版本 |
 | :--- | :--- |
-| **Minecraft** | `26.2` |
+| **Minecraft** | `26.3` |
 | **Fabric Loader** | `>= 0.20.1` |
-| **Fabric API** | `0.161.0+26.2`（或同系列 `26.2` 版本） |
+| **Fabric API** | `0.169.0+26.3`（或同系列 `26.3` 版本） |
 | **Java** | `>= 25` |
 
 1. 安装对应版本的 **Fabric Loader** 与 **Fabric API**。
-2. 前往 [Releases](https://github.com/XYun553/SignPalette/releases) 下载最新版 `signpalette-2.0.0.jar`（普通玩家无需下载 `-sources.jar`），放入客户端 `.minecraft/mods/` 目录。
+2. 前往 [Releases](https://github.com/XYun553/SignPalette/releases) 下载最新版 `signpalette-26.3.1.jar`（普通玩家无需下载 `-sources.jar`），放入客户端 `.minecraft/mods/` 目录。
 3. 启动游戏，右键编辑任意普通告示牌或悬挂式告示牌即可使用（零服务端依赖，无额外前置 UI 库）。
 
 ---
@@ -114,7 +114,7 @@
 
 ## 从源码构建
 
-本项目基于 **Minecraft 26.2 无混淆官方命名**、**Java 25** 与 **Gradle 9.8.2**（已内置 Gradle Wrapper）：
+本项目基于 **Minecraft 26.3 无混淆官方命名**、**Java 25** 与 **Gradle 9.8.2**（已内置 Gradle Wrapper）：
 
 ```bash
 # 运行单元测试（JUnit 5，共 34 项）

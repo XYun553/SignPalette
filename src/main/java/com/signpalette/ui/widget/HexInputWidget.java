@@ -205,7 +205,7 @@ public final class HexInputWidget {
             return true;
         }
 
-        int key = event.key();
+        int keycode = event.shortcutKey();
         boolean shift = event.hasShiftDown();
         if (event.isLeft()) {
             if (hasSelection() && !shift) {
@@ -231,21 +231,21 @@ public final class HexInputWidget {
             }
             return true;
         }
-        if (key == InputConstants.KEY_HOME) {
+        if (keycode == InputConstants.KEYCODE_HOME) {
             cursorPos = 0;
             if (!shift) {
                 selectionAnchor = 0;
             }
             return true;
         }
-        if (key == InputConstants.KEY_END) {
+        if (keycode == InputConstants.KEYCODE_END) {
             cursorPos = buffer.length();
             if (!shift) {
                 selectionAnchor = cursorPos;
             }
             return true;
         }
-        if (key == InputConstants.KEY_BACKSPACE) {
+        if (keycode == InputConstants.KEYCODE_BACKSPACE) {
             if (hasSelection()) {
                 deleteSelection();
             } else if (cursorPos > 0) {
@@ -256,7 +256,7 @@ public final class HexInputWidget {
             notifyIfValid(onValidRgbEdited);
             return true;
         }
-        if (key == InputConstants.KEY_DELETE) {
+        if (keycode == InputConstants.KEYCODE_DELETE) {
             if (hasSelection()) {
                 deleteSelection();
             } else if (cursorPos < buffer.length()) {

@@ -51,6 +51,7 @@ public abstract class AbstractSignEditScreenMixin extends Screen implements Sign
     private long cursorBlinkStartTime;
 
     @Shadow
+    @Final
     private TextFieldHelper signField;
 
     @Shadow
@@ -61,16 +62,20 @@ public abstract class AbstractSignEditScreenMixin extends Screen implements Sign
     @Unique
     private SignPaletteController signpalette$controller;
 
+    @Unique
+    private boolean signpalette$validatorWrapped;
+
     protected AbstractSignEditScreenMixin(Component title) {
         super(title);
     }
 
     @Inject(method = "init", at = @At("TAIL"))
     private void signpalette$onInit(CallbackInfo ci) {
-        if (this.signField != null) {
+        if (this.signField != null && !this.signpalette$validatorWrapped) {
             TextFieldHelperAccessor accessor = (TextFieldHelperAccessor) this.signField;
             Predicate<String> vanillaValidator = accessor.signpalette$getStringValidator();
             accessor.signpalette$setStringValidator(candidate -> signpalette$validateLine(candidate, vanillaValidator));
+            this.signpalette$validatorWrapped = true;
         }
 
         if (this.signpalette$controller == null) {

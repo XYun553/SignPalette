@@ -18,7 +18,7 @@ import java.util.Set;
 
 /**
  * Backend-agnostic (OpenGL &amp; Vulkan safe) liquid-frosted-glass 2D renderer built strictly on
- * Minecraft 26.2's {@link GuiGraphicsExtractor} and cached HiDPI {@link DynamicTexture} SDF masks.
+ * Minecraft 26.3's {@link GuiGraphicsExtractor} and cached HiDPI {@link DynamicTexture} SDF masks.
  * <p>
  * Textures are generated at native physical pixel scale ({@code guiScale}, clamped to {@code 1..4})
  * so rounded corners, specular hairline rims, and picker cursors remain razor-smooth even under
