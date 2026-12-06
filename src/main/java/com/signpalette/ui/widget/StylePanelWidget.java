@@ -136,7 +136,7 @@ public final class StylePanelWidget {
             int mouseY,
             float dtSeconds
     ) {
-        if (layout.rightPanel().isEmpty()) {
+        if (layout.styleButtons().length == 0 || layout.styleButtons()[0].isEmpty()) {
             return;
         }
         int headerX = layout.styleButtons()[0].x() + 1;

@@ -6,6 +6,8 @@ import com.signpalette.logic.SignTextParser;
 import com.signpalette.ui.PaletteLayout;
 import com.signpalette.ui.SignPaletteController;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.components.AbstractWidget;
+import net.minecraft.client.gui.components.events.GuiEventListener;
 import net.minecraft.client.gui.font.TextFieldHelper;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.inventory.AbstractSignEditScreen;
@@ -169,6 +171,15 @@ public abstract class AbstractSignEditScreenMixin extends Screen implements Sign
     }
 
     @Override
+    public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
+        if (this.signpalette$controller != null
+                && this.signpalette$controller.mouseScrolled(mouseX, mouseY, scrollX, scrollY)) {
+            return true;
+        }
+        return super.mouseScrolled(mouseX, mouseY, scrollX, scrollY);
+    }
+
+    @Override
     public String[] signpalette$getMessages() {
         return this.messages;
     }
@@ -213,6 +224,35 @@ public abstract class AbstractSignEditScreenMixin extends Screen implements Sign
     @Override
     public boolean signpalette$isHangingSign() {
         return (Object) this instanceof HangingSignEditScreen;
+    }
+
+    @Override
+    public PaletteLayout.Rect signpalette$getBottomButtonsBounds() {
+        int centerX = this.width / 2;
+        int minButtonY = Math.min(this.height / 2, 80);
+        int minX = Integer.MAX_VALUE;
+        int minY = Integer.MAX_VALUE;
+        int maxRight = Integer.MIN_VALUE;
+        int maxBottom = Integer.MIN_VALUE;
+
+        for (GuiEventListener child : this.children()) {
+            if (child instanceof AbstractWidget widget
+                    && widget.visible
+                    && widget.getWidth() > 0
+                    && widget.getHeight() > 0
+                    && widget.getY() >= minButtonY
+                    && widget.getRight() > centerX - 156
+                    && widget.getX() < centerX + 156) {
+                minX = Math.min(minX, widget.getX());
+                minY = Math.min(minY, widget.getY());
+                maxRight = Math.max(maxRight, widget.getRight());
+                maxBottom = Math.max(maxBottom, widget.getBottom());
+            }
+        }
+        if (minY == Integer.MAX_VALUE) {
+            return PaletteLayout.defaultBottomButtonsBounds(this.width, this.height);
+        }
+        return new PaletteLayout.Rect(minX, minY, maxRight - minX, maxBottom - minY);
     }
 
     @Unique

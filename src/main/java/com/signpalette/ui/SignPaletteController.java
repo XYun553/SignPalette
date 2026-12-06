@@ -18,14 +18,18 @@ import com.signpalette.ui.widget.SvColorBoxWidget;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.screens.inventory.tooltip.ClientTooltipPositioner;
 import net.minecraft.client.input.CharacterEvent;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.resources.sounds.SimpleSoundInstance;
 import net.minecraft.network.chat.Component;
 import net.minecraft.sounds.SoundEvents;
+import net.minecraft.util.FormattedCharSequence;
 import net.minecraft.util.Util;
+import org.joml.Vector2i;
 
+import java.util.List;
 import java.util.Optional;
 
 /**
@@ -38,6 +42,7 @@ public final class SignPaletteController implements AutoCloseable {
     private static final long TOAST_DURATION_MS = 1800L;
     private static final long TOAST_FADE_IN_MS = 140L;
     private static final long TOAST_FADE_OUT_MS = 340L;
+    private static final float SCROLL_STEP_PX = 18.0f;
 
     /**
      * Narrow abstraction decoupling UI logic from the {@code AbstractSignEditScreen} Mixin.
@@ -60,6 +65,8 @@ public final class SignPaletteController implements AutoCloseable {
         void signpalette$clearScreenFocus();
 
         boolean signpalette$isHangingSign();
+
+        PaletteLayout.Rect signpalette$getBottomButtonsBounds();
     }
 
     private enum DragTarget {
@@ -92,6 +99,21 @@ public final class SignPaletteController implements AutoCloseable {
     private boolean gradientMode;
     private float modeSwitchAnim;
     private float switchHoverAnim;
+
+    // Single-side unified tabbed panel state (used when Mode == UNIFIED_SINGLE)
+    private boolean unifiedStyleTabActive;
+    private float unifiedTabAnim;
+    private float unifiedTabHoverAnim;
+    private float unifiedCloseHoverAnim;
+    private float unifiedClosePressAnim;
+    private boolean unifiedClosePressed;
+
+    // Smooth vertical scroll offsets for short/high-scale panels
+    private float leftScrollTarget;
+    private float leftScrollCurrent;
+    private float rightScrollTarget;
+    private float rightScrollCurrent;
+    private PaletteLayout.Rect lastBottomButtonsBounds;
 
     private String solidHexLower;
     private String gradStartHexLower;
@@ -140,13 +162,17 @@ public final class SignPaletteController implements AutoCloseable {
     public void updateLayout(int width, int height) {
         this.screenWidth = width;
         this.screenHeight = height;
+        PaletteLayout.Rect bottomBounds = bridge.signpalette$getBottomButtonsBounds();
+        this.lastBottomButtonsBounds = bottomBounds;
         this.layout = PaletteLayout.compute(
                 width,
                 height,
                 bridge.signpalette$isHangingSign(),
                 config.isPanelCollapsed(),
-                this.gradientMode
+                this.gradientMode,
+                bottomBounds
         );
+        clampScrollState();
         ensureRenderResources();
     }
 
@@ -154,11 +180,19 @@ public final class SignPaletteController implements AutoCloseable {
         if (layout == null) {
             return;
         }
+        // Re-layout automatically if another mod added/moved Done/Cancel buttons after init()
+        PaletteLayout.Rect currentBottomBounds = bridge.signpalette$getBottomButtonsBounds();
+        if (currentBottomBounds != null && !currentBottomBounds.equals(this.lastBottomButtonsBounds)) {
+            updateLayout(screenWidth, screenHeight);
+        }
         ensureRenderResources();
 
         long now = System.nanoTime();
         float dt = lastFrameNanos == 0L ? 0.0f : (float) ((now - lastFrameNanos) / 1_000_000_000.0);
         lastFrameNanos = now;
+
+        leftScrollCurrent = GlassRenderer.approach(leftScrollCurrent, leftScrollTarget, dt, 0.035f);
+        rightScrollCurrent = GlassRenderer.approach(rightScrollCurrent, rightScrollTarget, dt, 0.035f);
 
         Font font = minecraft.font;
         String[] messages = bridge.signpalette$getMessages();
@@ -167,13 +201,17 @@ public final class SignPaletteController implements AutoCloseable {
                 ? messages[activeLine]
                 : "";
 
-        if (config.isLivePreviewBar()) {
+        if (config.isLivePreviewBar() && !layout.previewBar().isEmpty()) {
             livePreviewBar.render(graphics, font, glassRenderer, layout.previewBar(), messages, activeLine, mouseX, mouseY);
         }
 
         if (layout.panelsVisible()) {
-            renderLeftPanel(graphics, font, mouseX, mouseY, dt);
-            renderRightPanel(graphics, font, currentLine, bridge.signpalette$getCursorPos(), mouseX, mouseY, dt);
+            if (layout.isUnifiedPanel()) {
+                renderUnifiedPanel(graphics, font, currentLine, bridge.signpalette$getCursorPos(), mouseX, mouseY, dt);
+            } else {
+                renderLeftPanel(graphics, font, mouseX, mouseY, dt);
+                renderRightPanel(graphics, font, currentLine, bridge.signpalette$getCursorPos(), mouseX, mouseY, dt);
+            }
         } else {
             renderTogglePill(graphics, font, mouseX, mouseY, dt);
         }
@@ -195,7 +233,8 @@ public final class SignPaletteController implements AutoCloseable {
 
         if (!layout.panelsVisible()) {
             hexInputWidget.setFocused(false, config.isUppercaseHex());
-            if (layout.togglePill().contains(mx, my)) {
+            PaletteLayout.Rect pill = resolveTogglePillRect(minecraft.font);
+            if (pill.contains(mx, my)) {
                 pillPressed = true;
                 bridge.signpalette$clearScreenFocus();
                 if (layout.canFitPanels()) {
@@ -209,7 +248,11 @@ public final class SignPaletteController implements AutoCloseable {
             return false;
         }
 
-        // Top segmented switch: 单色 | 渐变
+        if (layout.isUnifiedPanel()) {
+            return handleUnifiedMouseClicked(mx, my, doubleClick);
+        }
+
+        // Dual panel mode: sticky top segmented switch (单色 | 渐变)
         if (layout.modeSwitch().contains(mx, my)) {
             hexInputWidget.setFocused(false, config.isUppercaseHex());
             bridge.signpalette$clearScreenFocus();
@@ -221,81 +264,13 @@ public final class SignPaletteController implements AutoCloseable {
             return true;
         }
 
-        // 2D SV color box drag capture
-        if (layout.svBox().contains(mx, my)) {
-            hexInputWidget.setFocused(false, config.isUppercaseHex());
-            bridge.signpalette$clearScreenFocus();
-            activeDragTarget = DragTarget.SV_BOX;
-            dragStartHex = currentHexLower;
-            dragChangedColor = false;
-            updateSvFromMouse(mx, my);
+        // Left scrollable palette body
+        if (layout.leftViewport().contains(mx, my) && handlePaletteBodyClicked(scrolledLeftLayout(), mx, my, doubleClick)) {
             return true;
         }
 
-        // Hue slider drag capture
-        if (hueSliderWidget.hitTest(layout.hueSlider(), mx, my)) {
-            hexInputWidget.setFocused(false, config.isUppercaseHex());
-            bridge.signpalette$clearScreenFocus();
-            activeDragTarget = DragTarget.HUE_SLIDER;
-            dragStartHex = currentHexLower;
-            dragChangedColor = false;
-            updateHueFromMouse(mx);
-            return true;
-        }
-
-        // Gradient mode slot selector & swap button
-        if (gradientMode && gradientControlsWidget.mouseClicked(
-                layout,
-                mx,
-                my,
-                () -> selectGradientSlot(true),
-                () -> selectGradientSlot(false),
-                this::swapGradientSlots
-        )) {
-            hexInputWidget.setFocused(false, config.isUppercaseHex());
-            bridge.signpalette$clearScreenFocus();
-            return true;
-        }
-
-        // Color preview swatch / Hex input / primary action button ("插入" or "应用渐变")
-        if (hexInputWidget.mouseClicked(
-                minecraft.font,
-                layout.colorPreview(),
-                layout.hexInput(),
-                layout.insertButton(),
-                mx,
-                my,
-                doubleClick,
-                config.isUppercaseHex(),
-                this::handlePrimaryAction
-        )) {
-            bridge.signpalette$clearScreenFocus();
-            if (hexInputWidget.isSelectingWithMouse()) {
-                activeDragTarget = DragTarget.HEX_SELECT;
-            }
-            return true;
-        }
-
-        // 4x4 Preset grid & optional 8-slot recent row
-        if (presetColorGrid.mouseClicked(layout, config.getRecentColors(), mx, my, this::handlePresetColorClicked)) {
-            hexInputWidget.setFocused(false, config.isUppercaseHex());
-            bridge.signpalette$clearScreenFocus();
-            return true;
-        }
-
-        // Right 3-section panel (文本样式 / 内容复制 / 快捷操作)
-        if (stylePanelWidget.mouseClicked(
-                layout,
-                mx,
-                my,
-                this::handleStyleClicked,
-                this::handleCopyLineClicked,
-                this::handleCopyAllClicked,
-                this::handleClearLineClicked,
-                this::handleCollapseClicked
-        )) {
-            hexInputWidget.setFocused(false, config.isUppercaseHex());
-            bridge.signpalette$clearScreenFocus();
+        // Right scrollable 3-section panel (文本样式 / 内容复制 / 快捷操作)
+        if (layout.rightViewport().contains(mx, my) && handleStyleBodyClicked(scrolledRightLayout(), mx, my)) {
             return true;
         }
 
@@ -308,6 +283,156 @@ public final class SignPaletteController implements AutoCloseable {
 
         // Outside panels: unfocus Hex input and pass through to vanilla AbstractSignEditScreen
         hexInputWidget.setFocused(false, config.isUppercaseHex());
+        return false;
+    }
+
+    public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
+        if (layout == null || !layout.panelsVisible() || activeDragTarget != DragTarget.NONE || scrollY == 0.0) {
+            return false;
+        }
+        if (layout.isUnifiedPanel()) {
+            if (!layout.unifiedPanel().contains(mouseX, mouseY)) {
+                return false;
+            }
+            if (!unifiedStyleTabActive && layout.leftMaxScroll() > 0) {
+                leftScrollTarget = ColorUtils.clamp(leftScrollTarget - (float) scrollY * SCROLL_STEP_PX, 0.0f, layout.leftMaxScroll());
+                return true;
+            }
+            if (unifiedStyleTabActive && layout.rightMaxScroll() > 0) {
+                rightScrollTarget = ColorUtils.clamp(rightScrollTarget - (float) scrollY * SCROLL_STEP_PX, 0.0f, layout.rightMaxScroll());
+                return true;
+            }
+            return false;
+        }
+        if (layout.leftPanel().contains(mouseX, mouseY) && layout.leftMaxScroll() > 0) {
+            leftScrollTarget = ColorUtils.clamp(leftScrollTarget - (float) scrollY * SCROLL_STEP_PX, 0.0f, layout.leftMaxScroll());
+            return true;
+        }
+        if (layout.rightPanel().contains(mouseX, mouseY) && layout.rightMaxScroll() > 0) {
+            rightScrollTarget = ColorUtils.clamp(rightScrollTarget - (float) scrollY * SCROLL_STEP_PX, 0.0f, layout.rightMaxScroll());
+            return true;
+        }
+        return false;
+    }
+
+    private boolean handleUnifiedMouseClicked(double mx, double my, boolean doubleClick) {
+        if (layout.unifiedTabSwitch().contains(mx, my)) {
+            hexInputWidget.setFocused(false, config.isUppercaseHex());
+            bridge.signpalette$clearScreenFocus();
+            boolean targetStyle = layout.unifiedStyleTab().contains(mx, my);
+            if (targetStyle != this.unifiedStyleTabActive) {
+                this.unifiedStyleTabActive = targetStyle;
+                playUiClick(targetStyle ? 1.08f : 1.0f);
+            }
+            return true;
+        }
+        if (layout.unifiedCollapseButton().contains(mx, my)) {
+            unifiedClosePressed = true;
+            hexInputWidget.setFocused(false, config.isUppercaseHex());
+            bridge.signpalette$clearScreenFocus();
+            handleCollapseClicked();
+            return true;
+        }
+        if (!unifiedStyleTabActive && layout.leftViewport().contains(mx, my)) {
+            PaletteLayout sl = scrolledLeftLayout();
+            if (sl.modeSwitch().contains(mx, my)) {
+                hexInputWidget.setFocused(false, config.isUppercaseHex());
+                bridge.signpalette$clearScreenFocus();
+                boolean targetGradient = sl.gradientTab().contains(mx, my);
+                if (targetGradient != this.gradientMode) {
+                    setGradientMode(targetGradient);
+                    playUiClick(targetGradient ? 1.12f : 0.98f);
+                }
+                return true;
+            }
+            if (handlePaletteBodyClicked(sl, mx, my, doubleClick)) {
+                return true;
+            }
+        } else if (unifiedStyleTabActive && layout.rightViewport().contains(mx, my)) {
+            if (handleStyleBodyClicked(scrolledRightLayout(), mx, my)) {
+                return true;
+            }
+        }
+        if (layout.unifiedPanel().contains(mx, my)) {
+            hexInputWidget.setFocused(false, config.isUppercaseHex());
+            bridge.signpalette$clearScreenFocus();
+            return true;
+        }
+        hexInputWidget.setFocused(false, config.isUppercaseHex());
+        return false;
+    }
+
+    private boolean handlePaletteBodyClicked(PaletteLayout sl, double mx, double my, boolean doubleClick) {
+        if (sl.svBox().contains(mx, my)) {
+            hexInputWidget.setFocused(false, config.isUppercaseHex());
+            bridge.signpalette$clearScreenFocus();
+            activeDragTarget = DragTarget.SV_BOX;
+            dragStartHex = currentHexLower;
+            dragChangedColor = false;
+            updateSvFromMouse(mx, my);
+            return true;
+        }
+        if (hueSliderWidget.hitTest(sl.hueSlider(), mx, my)) {
+            hexInputWidget.setFocused(false, config.isUppercaseHex());
+            bridge.signpalette$clearScreenFocus();
+            activeDragTarget = DragTarget.HUE_SLIDER;
+            dragStartHex = currentHexLower;
+            dragChangedColor = false;
+            updateHueFromMouse(mx);
+            return true;
+        }
+        if (gradientMode && gradientControlsWidget.mouseClicked(
+                sl,
+                mx,
+                my,
+                () -> selectGradientSlot(true),
+                () -> selectGradientSlot(false),
+                this::swapGradientSlots
+        )) {
+            hexInputWidget.setFocused(false, config.isUppercaseHex());
+            bridge.signpalette$clearScreenFocus();
+            return true;
+        }
+        if (hexInputWidget.mouseClicked(
+                minecraft.font,
+                sl.colorPreview(),
+                sl.hexInput(),
+                sl.insertButton(),
+                mx,
+                my,
+                doubleClick,
+                config.isUppercaseHex(),
+                this::handlePrimaryAction
+        )) {
+            bridge.signpalette$clearScreenFocus();
+            if (hexInputWidget.isSelectingWithMouse()) {
+                activeDragTarget = DragTarget.HEX_SELECT;
+            }
+            return true;
+        }
+        if (presetColorGrid.mouseClicked(sl, config.getRecentColors(), mx, my, this::handlePresetColorClicked)) {
+            hexInputWidget.setFocused(false, config.isUppercaseHex());
+            bridge.signpalette$clearScreenFocus();
+            return true;
+        }
+        return false;
+    }
+
+    private boolean handleStyleBodyClicked(PaletteLayout sr, double mx, double my) {
+        if (stylePanelWidget.mouseClicked(
+                sr,
+                mx,
+                my,
+                this::handleStyleClicked,
+                this::handleCopyLineClicked,
+                this::handleCopyAllClicked,
+                this::handleClearLineClicked,
+                this::handleCollapseClicked
+        )) {
+            hexInputWidget.setFocused(false, config.isUppercaseHex());
+            bridge.signpalette$clearScreenFocus();
+            return true;
+        }
         return false;
     }
 
@@ -325,7 +450,7 @@ public final class SignPaletteController implements AutoCloseable {
                 yield true;
             }
             case HEX_SELECT -> {
-                hexInputWidget.mouseDragged(minecraft.font, layout.hexInput(), event.x());
+                hexInputWidget.mouseDragged(minecraft.font, scrolledLeftLayout().hexInput(), event.x());
                 yield true;
             }
             case NONE -> false;
@@ -338,6 +463,7 @@ public final class SignPaletteController implements AutoCloseable {
         presetColorGrid.mouseReleased();
         stylePanelWidget.mouseReleased();
         pillPressed = false;
+        unifiedClosePressed = false;
 
         if (activeDragTarget != DragTarget.NONE) {
             DragTarget finished = activeDragTarget;
@@ -415,7 +541,7 @@ public final class SignPaletteController implements AutoCloseable {
         PaletteLayout.Rect panel = layout.leftPanel();
         glassRenderer.drawGlassPanel(graphics, GlassRenderer.PanelSlot.LEFT_PANEL, panel, GlassRenderer.RADIUS_PANEL);
 
-        // Title on the left + frosted glass segmented mode switch (单色 | 渐变) on the right
+        // Sticky title on the left + frosted glass segmented mode switch (单色 | 渐变) on the right
         graphics.text(
                 font,
                 Component.translatable("signpalette.panel.palette"),
@@ -424,13 +550,39 @@ public final class SignPaletteController implements AutoCloseable {
                 0xC8FFFFFF,
                 false
         );
-        renderModeSwitch(graphics, font, mouseX, mouseY, dt);
+        renderModeSwitch(graphics, font, layout, mouseX, mouseY, dt);
 
+        PaletteLayout.Rect vp = layout.leftViewport();
+        PaletteLayout sl = scrolledLeftLayout();
+        boolean inViewport = vp.contains(mouseX, mouseY);
+        int bodyMouseX = inViewport ? mouseX : Integer.MIN_VALUE;
+        int bodyMouseY = inViewport ? mouseY : Integer.MIN_VALUE;
+
+        boolean clipped = layout.leftMaxScroll() > 0;
+        if (clipped) {
+            graphics.enableScissor(vp.x(), vp.y(), vp.right(), vp.bottom());
+        }
+        renderPaletteBody(graphics, font, sl, bodyMouseX, bodyMouseY, dt);
+        if (clipped) {
+            graphics.disableScissor();
+            drawScrollbar(graphics, panel, vp, layout.leftContentHeight(), leftScrollCurrent, layout.leftMaxScroll(),
+                    panel.contains(mouseX, mouseY));
+        }
+    }
+
+    private void renderPaletteBody(
+            GuiGraphicsExtractor graphics,
+            Font font,
+            PaletteLayout sl,
+            int mouseX,
+            int mouseY,
+            float dt
+    ) {
         svBoxWidget.render(
                 graphics,
                 glassRenderer,
                 wheelTextures,
-                layout.svBox(),
+                sl.svBox(),
                 hue,
                 saturation,
                 value,
@@ -445,7 +597,7 @@ public final class SignPaletteController implements AutoCloseable {
                 graphics,
                 glassRenderer,
                 wheelTextures,
-                layout.hueSlider(),
+                sl.hueSlider(),
                 mouseX,
                 mouseY,
                 activeDragTarget == DragTarget.HUE_SLIDER,
@@ -458,7 +610,7 @@ public final class SignPaletteController implements AutoCloseable {
                     font,
                     glassRenderer,
                     wheelTextures,
-                    layout,
+                    sl,
                     gradStartRgb,
                     gradEndRgb,
                     editingStartSlot,
@@ -473,9 +625,9 @@ public final class SignPaletteController implements AutoCloseable {
                 graphics,
                 font,
                 glassRenderer,
-                layout.colorPreview(),
-                layout.hexInput(),
-                layout.insertButton(),
+                sl.colorPreview(),
+                sl.hexInput(),
+                sl.insertButton(),
                 currentRgb,
                 gradientMode,
                 config.isUppercaseHex(),
@@ -488,7 +640,7 @@ public final class SignPaletteController implements AutoCloseable {
                 graphics,
                 font,
                 glassRenderer,
-                layout,
+                sl,
                 config.getRecentColors(),
                 currentHexLower,
                 config.isUppercaseHex(),
@@ -498,10 +650,123 @@ public final class SignPaletteController implements AutoCloseable {
         );
     }
 
-    private void renderModeSwitch(GuiGraphicsExtractor graphics, Font font, int mouseX, int mouseY, float dt) {
-        PaletteLayout.Rect track = layout.modeSwitch();
-        PaletteLayout.Rect solidRect = layout.solidTab();
-        PaletteLayout.Rect gradRect = layout.gradientTab();
+    private void renderUnifiedPanel(
+            GuiGraphicsExtractor graphics,
+            Font font,
+            String currentLine,
+            int cursorPos,
+            int mouseX,
+            int mouseY,
+            float dt
+    ) {
+        PaletteLayout.Rect panel = layout.unifiedPanel();
+        glassRenderer.drawGlassPanel(graphics, GlassRenderer.PanelSlot.RIGHT_PANEL, panel, GlassRenderer.RADIUS_PANEL);
+
+        // Sticky top tab switcher: 调色 | 样式
+        PaletteLayout.Rect track = layout.unifiedTabSwitch();
+        PaletteLayout.Rect palTab = layout.unifiedPaletteTab();
+        PaletteLayout.Rect styTab = layout.unifiedStyleTab();
+        boolean trackHovered = track.contains(mouseX, mouseY);
+        if (trackHovered) {
+            graphics.requestCursor(CursorTypes.POINTING_HAND);
+        }
+        unifiedTabAnim = GlassRenderer.approach(unifiedTabAnim, unifiedStyleTabActive ? 1.0f : 0.0f, dt, 0.04f);
+        unifiedTabHoverAnim = GlassRenderer.approach(unifiedTabHoverAnim, trackHovered ? 1.0f : 0.0f, dt, 0.042f);
+
+        int trackRadius = Math.min(GlassRenderer.RADIUS_SEGMENT, Math.max(4, track.height() / 2));
+        int trackBorder = ColorUtils.lerpArgb(0x26FFFFFF, 0x52FFFFFF, unifiedTabHoverAnim);
+        glassRenderer.drawRoundedCard(graphics, track, trackRadius, 0x3206080C, trackBorder);
+
+        int inset = 1;
+        int thumbW = Math.max(10, palTab.width() - inset);
+        int thumbH = Math.max(6, track.height() - inset * 2);
+        float minX = track.x() + inset;
+        float maxX = track.right() - inset - thumbW;
+        int thumbX = Math.round(minX + (maxX - minX) * unifiedTabAnim);
+        int thumbY = track.y() + inset;
+        int thumbRadius = Math.max(3, trackRadius - 1);
+        glassRenderer.drawRoundedFill(graphics, thumbX, thumbY, thumbW, thumbH, thumbRadius, 0x3EFFFFFF);
+        glassRenderer.drawRoundedBorder(graphics, thumbX, thumbY, thumbW, thumbH, thumbRadius, 0xB2FFFFFF);
+
+        int textY = track.y() + (track.height() - font.lineHeight) / 2 + 1;
+        int palColor = ColorUtils.lerpArgb(0xFAFFFFFF, 0x90FFFFFF, unifiedTabAnim);
+        int styColor = ColorUtils.lerpArgb(0x90FFFFFF, 0xFAFFFFFF, unifiedTabAnim);
+        graphics.enableScissor(track.x() + 1, track.y() + 1, Math.max(track.x() + 1, track.right() - 1), track.bottom() - 1);
+        graphics.centeredText(font, Component.translatable("signpalette.tab.palette"), palTab.centerX(), textY, palColor);
+        graphics.centeredText(font, Component.translatable("signpalette.tab.styles"), styTab.centerX(), textY, styColor);
+        graphics.disableScissor();
+
+        if (palTab.contains(mouseX, mouseY)) {
+            setBoundedTooltip(graphics, font, Component.translatable("signpalette.tooltip.tab_palette"), track);
+        } else if (styTab.contains(mouseX, mouseY)) {
+            setBoundedTooltip(graphics, font, Component.translatable("signpalette.tooltip.tab_styles"), track);
+        }
+
+        // Compact hide button in unified header
+        PaletteLayout.Rect closeRect = layout.unifiedCollapseButton();
+        boolean closeHovered = closeRect.contains(mouseX, mouseY);
+        if (closeHovered) {
+            graphics.requestCursor(CursorTypes.POINTING_HAND);
+        }
+        unifiedCloseHoverAnim = GlassRenderer.approach(unifiedCloseHoverAnim, closeHovered ? 1.0f : 0.0f, dt, 0.042f);
+        unifiedClosePressAnim = GlassRenderer.approach(unifiedClosePressAnim, unifiedClosePressed ? 1.0f : 0.0f, dt, 0.03f);
+        glassRenderer.drawGlassButton(graphics, closeRect, GlassRenderer.RADIUS_CONTROL, unifiedCloseHoverAnim,
+                unifiedClosePressAnim, false, true, true, 0.0f);
+        int closeTextY = closeRect.y() + (closeRect.height() - font.lineHeight) / 2 + 1;
+        graphics.centeredText(font, Component.translatable("signpalette.button.close_symbol"), closeRect.centerX(), closeTextY,
+                closeHovered ? 0xFAFFFFFF : 0xB8FFFFFF);
+        if (closeHovered) {
+            setBoundedTooltip(graphics, font, Component.translatable("signpalette.tooltip.hide_panel"), closeRect);
+        }
+
+        glassRenderer.drawHairlineDivider(graphics, track.x(), layout.unifiedDividerY(),
+                closeRect.right() - track.x(), 0x28);
+
+        if (!unifiedStyleTabActive) {
+            PaletteLayout.Rect vp = layout.leftViewport();
+            PaletteLayout sl = scrolledLeftLayout();
+            boolean inVp = vp.contains(mouseX, mouseY);
+            int bx = inVp ? mouseX : Integer.MIN_VALUE;
+            int by = inVp ? mouseY : Integer.MIN_VALUE;
+
+            graphics.enableScissor(vp.x(), vp.y(), vp.right(), vp.bottom());
+            renderModeSwitch(graphics, font, sl, bx, by, dt);
+            renderPaletteBody(graphics, font, sl, bx, by, dt);
+            graphics.disableScissor();
+
+            if (layout.leftMaxScroll() > 0) {
+                drawScrollbar(graphics, panel, vp, layout.leftContentHeight(), leftScrollCurrent, layout.leftMaxScroll(),
+                        panel.contains(mouseX, mouseY));
+            }
+        } else {
+            PaletteLayout.Rect vp = layout.rightViewport();
+            PaletteLayout sr = scrolledRightLayout();
+            boolean inVp = vp.contains(mouseX, mouseY);
+            int bx = inVp ? mouseX : Integer.MIN_VALUE;
+            int by = inVp ? mouseY : Integer.MIN_VALUE;
+
+            graphics.enableScissor(vp.x(), vp.y(), vp.right(), vp.bottom());
+            stylePanelWidget.render(graphics, font, glassRenderer, sr, currentLine, cursorPos, bx, by, dt);
+            graphics.disableScissor();
+
+            if (layout.rightMaxScroll() > 0) {
+                drawScrollbar(graphics, panel, vp, layout.rightContentHeight(), rightScrollCurrent, layout.rightMaxScroll(),
+                        panel.contains(mouseX, mouseY));
+            }
+        }
+    }
+
+    private void renderModeSwitch(
+            GuiGraphicsExtractor graphics,
+            Font font,
+            PaletteLayout targetLayout,
+            int mouseX,
+            int mouseY,
+            float dt
+    ) {
+        PaletteLayout.Rect track = targetLayout.modeSwitch();
+        PaletteLayout.Rect solidRect = targetLayout.solidTab();
+        PaletteLayout.Rect gradRect = targetLayout.gradientTab();
 
         boolean hovered = track.contains(mouseX, mouseY);
         if (hovered) {
@@ -535,9 +800,9 @@ public final class SignPaletteController implements AutoCloseable {
         graphics.centeredText(font, Component.translatable("signpalette.mode.gradient"), gradRect.centerX(), textY, gradColor);
 
         if (solidRect.contains(mouseX, mouseY)) {
-            graphics.setTooltipForNextFrame(font, Component.translatable("signpalette.tooltip.mode_solid"), mouseX, mouseY);
+            setBoundedTooltip(graphics, font, Component.translatable("signpalette.tooltip.mode_solid"), solidRect);
         } else if (gradRect.contains(mouseX, mouseY)) {
-            graphics.setTooltipForNextFrame(font, Component.translatable("signpalette.tooltip.mode_gradient"), mouseX, mouseY);
+            setBoundedTooltip(graphics, font, Component.translatable("signpalette.tooltip.mode_gradient"), gradRect);
         }
     }
 
@@ -550,12 +815,66 @@ public final class SignPaletteController implements AutoCloseable {
             int mouseY,
             float dt
     ) {
-        glassRenderer.drawGlassPanel(graphics, GlassRenderer.PanelSlot.RIGHT_PANEL, layout.rightPanel(), GlassRenderer.RADIUS_PANEL);
-        stylePanelWidget.render(graphics, font, glassRenderer, layout, currentLine, cursorPos, mouseX, mouseY, dt);
+        PaletteLayout.Rect panel = layout.rightPanel();
+        glassRenderer.drawGlassPanel(graphics, GlassRenderer.PanelSlot.RIGHT_PANEL, panel, GlassRenderer.RADIUS_PANEL);
+
+        PaletteLayout.Rect vp = layout.rightViewport();
+        PaletteLayout sr = scrolledRightLayout();
+        boolean clipped = layout.rightMaxScroll() > 0;
+        boolean inVp = !clipped || vp.contains(mouseX, mouseY);
+        int bx = inVp ? mouseX : Integer.MIN_VALUE;
+        int by = inVp ? mouseY : Integer.MIN_VALUE;
+
+        if (clipped) {
+            graphics.enableScissor(vp.x(), vp.y(), vp.right(), vp.bottom());
+        }
+        stylePanelWidget.render(graphics, font, glassRenderer, sr, currentLine, cursorPos, bx, by, dt);
+        if (clipped) {
+            graphics.disableScissor();
+            drawScrollbar(graphics, panel, vp, layout.rightContentHeight(), rightScrollCurrent, layout.rightMaxScroll(),
+                    panel.contains(mouseX, mouseY));
+        }
+    }
+
+    private void drawScrollbar(
+            GuiGraphicsExtractor graphics,
+            PaletteLayout.Rect panel,
+            PaletteLayout.Rect viewport,
+            int contentHeight,
+            float scrollCurrent,
+            int maxScroll,
+            boolean panelHovered
+    ) {
+        if (maxScroll <= 0 || viewport.height() < 12 || contentHeight <= viewport.height()) {
+            return;
+        }
+        int barW = 2;
+        int barX = panel.right() - barW - 2;
+        int trackY = viewport.y() + 1;
+        int trackH = Math.max(8, viewport.height() - 2);
+        glassRenderer.drawRoundedFill(graphics, barX, trackY, barW, trackH, 1, 0x18FFFFFF);
+
+        float ratio = viewport.height() / (float) contentHeight;
+        int thumbH = Math.max(14, Math.min(trackH, Math.round(trackH * ratio)));
+        float progress = ColorUtils.clamp(scrollCurrent / maxScroll, 0.0f, 1.0f);
+        int thumbY = trackY + Math.round((trackH - thumbH) * progress);
+        int thumbColor = panelHovered ? 0x7AFFFFFF : 0x52FFFFFF;
+        glassRenderer.drawRoundedFill(graphics, barX, thumbY, barW, thumbH, 1, thumbColor);
+    }
+
+    private PaletteLayout.Rect resolveTogglePillRect(Font font) {
+        PaletteLayout.Rect base = layout.togglePill();
+        int margin = PaletteLayout.TOGGLE_PILL_EDGE_MARGIN;
+        int maxW = Math.max(40, screenWidth - margin * 2);
+        Component label = Component.translatable("signpalette.button.show_panel");
+        int neededW = font.width(label) + 20; // dot (4) + gaps + horizontal padding
+        int width = Math.min(maxW, Math.max(base.width(), neededW));
+        int x = Math.max(margin, screenWidth - width - margin);
+        return new PaletteLayout.Rect(x, base.y(), width, base.height());
     }
 
     private void renderTogglePill(GuiGraphicsExtractor graphics, Font font, int mouseX, int mouseY, float dt) {
-        PaletteLayout.Rect pill = layout.togglePill();
+        PaletteLayout.Rect pill = resolveTogglePillRect(font);
         boolean hovered = pill.contains(mouseX, mouseY);
         boolean canExpand = layout.canFitPanels();
 
@@ -571,28 +890,93 @@ public final class SignPaletteController implements AutoCloseable {
         int border = ColorUtils.lerpArgb(canExpand ? 0x48FFFFFF : 0x22FFFFFF, 0xA8FFFFFF, pillHoverAnim);
         glassRenderer.drawRoundedCard(graphics, pill, GlassRenderer.RADIUS_PILL, fill, border);
 
-        if (pill.width() >= 66) {
-            int dotX = pill.x() + 7;
+        Component label = Component.translatable("signpalette.button.show_panel");
+        boolean showDot = pill.width() >= font.width(label) + 16;
+        graphics.enableScissor(pill.x() + 2, pill.y() + 1, Math.max(pill.x() + 2, pill.right() - 2), pill.bottom() - 1);
+        if (showDot) {
+            int dotX = pill.x() + 6;
             int dotY = pill.centerY() - 2;
             glassRenderer.drawRoundedFill(graphics, dotX, dotY, 4, 4, 2, ColorUtils.withAlpha(currentRgb, 0xFF));
         }
 
-        int labelCenterX = pill.width() >= 66 ? pill.centerX() + 3 : pill.centerX();
+        int labelCenterX = showDot ? pill.centerX() + 3 : pill.centerX();
         int textY = pill.y() + (pill.height() - font.lineHeight) / 2 + 1;
         graphics.centeredText(
                 font,
-                Component.translatable("signpalette.button.show_panel"),
+                label,
                 labelCenterX,
                 textY,
                 canExpand ? 0xF2FFFFFF : 0x7AFFFFFF
         );
+        graphics.disableScissor();
 
         if (hovered) {
             Component tip = Component.translatable(
                     canExpand ? "signpalette.tooltip.show_panel" : "signpalette.tooltip.window_too_narrow"
             );
-            graphics.setTooltipForNextFrame(font, tip, mouseX, mouseY);
+            setBoundedTooltip(graphics, font, tip, pill);
         }
+    }
+
+    /**
+     * Positions a wrapped tooltip cleanly below {@code anchor} without overflowing screen borders
+     * or covering the anchor widget / centered sign-edit title.
+     */
+    private void setBoundedTooltip(
+            GuiGraphicsExtractor graphics,
+            Font font,
+            Component text,
+            PaletteLayout.Rect anchor
+    ) {
+        int maxLineW = Math.min(180, Math.max(84, screenWidth - 20));
+        List<FormattedCharSequence> lines = font.split(text, maxLineW);
+        int titleY = config.isLivePreviewBar() ? PaletteLayout.TITLE_Y_WITH_PREVIEW : 40;
+        PaletteLayout.Rect titleZone = new PaletteLayout.Rect(screenWidth / 2 - 58, titleY - 3, 116, PaletteLayout.TITLE_HEIGHT + 6);
+
+        ClientTooltipPositioner positioner = (sw, sh, mx, my, tw, th) -> {
+            int pad = 6;
+            // Align right edge with anchor by default so top-right widgets never push past screenWidth
+            int tx = anchor.right() - tw - 2;
+            if (tx + tw > sw - pad) {
+                tx = sw - pad - tw;
+            }
+            if (tx < pad) {
+                tx = pad;
+            }
+            // Place below anchor so the button itself stays fully visible
+            int ty = anchor.bottom() + 6;
+            PaletteLayout.Rect box = new PaletteLayout.Rect(tx, ty, tw, th);
+            if (box.intersects(titleZone)) {
+                int belowTitle = titleZone.bottom() + 4;
+                if (belowTitle + th <= sh - pad) {
+                    ty = belowTitle;
+                }
+            }
+            if (ty + th > sh - pad) {
+                int aboveAnchor = anchor.y() - th - 6;
+                ty = aboveAnchor >= pad ? aboveAnchor : Math.max(pad, sh - pad - th);
+            }
+            return new Vector2i(tx, ty);
+        };
+        graphics.setTooltipForNextFrame(font, lines, positioner, anchor.centerX(), anchor.bottom(), false);
+    }
+
+    private PaletteLayout scrolledLeftLayout() {
+        return layout.withLeftScroll(Math.round(leftScrollCurrent));
+    }
+
+    private PaletteLayout scrolledRightLayout() {
+        return layout.withRightScroll(Math.round(rightScrollCurrent));
+    }
+
+    private void clampScrollState() {
+        if (layout == null) {
+            return;
+        }
+        leftScrollTarget = ColorUtils.clamp(leftScrollTarget, 0.0f, layout.leftMaxScroll());
+        leftScrollCurrent = ColorUtils.clamp(leftScrollCurrent, 0.0f, layout.leftMaxScroll());
+        rightScrollTarget = ColorUtils.clamp(rightScrollTarget, 0.0f, layout.rightMaxScroll());
+        rightScrollCurrent = ColorUtils.clamp(rightScrollCurrent, 0.0f, layout.rightMaxScroll());
     }
 
     private void renderToast(GuiGraphicsExtractor graphics, Font font) {
@@ -668,7 +1052,7 @@ public final class SignPaletteController implements AutoCloseable {
     }
 
     private void updateSvFromMouse(double mx, double my) {
-        float[] sv = SvColorBoxWidget.sampleFromMouse(layout.svBox(), mx, my);
+        float[] sv = SvColorBoxWidget.sampleFromMouse(scrolledLeftLayout().svBox(), mx, my);
         this.saturation = sv[0];
         this.value = sv[1];
         recomputeRgbFromHsv();
@@ -678,7 +1062,7 @@ public final class SignPaletteController implements AutoCloseable {
     }
 
     private void updateHueFromMouse(double mx) {
-        this.hue = hueSliderWidget.updateFromMouse(layout.hueSlider(), mx);
+        this.hue = hueSliderWidget.updateFromMouse(scrolledLeftLayout().hueSlider(), mx);
         recomputeRgbFromHsv();
         if (!gradientMode) {
             applyLiveDragColorIfPresent();
@@ -897,7 +1281,10 @@ public final class SignPaletteController implements AutoCloseable {
     }
 
     private void releaseHexFocusIfOutside(double mx, double my) {
-        if (hexInputWidget.isFocused() && (!layout.panelsVisible() || !layout.hexInput().contains(mx, my))) {
+        if (hexInputWidget.isFocused()
+                && (!layout.panelsVisible()
+                || (layout.isUnifiedPanel() && unifiedStyleTabActive)
+                || !scrolledLeftLayout().hexInput().contains(mx, my))) {
             hexInputWidget.setFocused(false, config.isUppercaseHex());
         }
     }

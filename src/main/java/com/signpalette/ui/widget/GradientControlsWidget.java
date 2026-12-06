@@ -219,14 +219,21 @@ public final class GradientControlsWidget {
         }
         glass.drawGlassButton(graphics, rect, GlassRenderer.RADIUS_CONTROL, hoverAnim, pressAnim, active, false, true, 0.0f);
 
-        int dotSize = Math.max(7, Math.min(9, rect.height() - 6));
+        boolean ultraNarrow = rect.width() < 40;
+        int dotSize = ultraNarrow ? 5 : Math.max(7, Math.min(9, rect.height() - 6));
         int labelW = font.width(label);
-        int gap = rect.width() < 50 ? 2 : 3;
+        int gap = ultraNarrow ? 1 : (rect.width() < 50 ? 2 : 3);
+        int marginX = ultraNarrow ? 2 : 3;
         int contentW = dotSize + gap + labelW;
-        int contentX = Math.max(rect.x() + 3, rect.centerX() - contentW / 2);
+        int contentX = Math.max(rect.x() + marginX, rect.centerX() - contentW / 2);
         int dotY = rect.y() + (rect.height() - dotSize) / 2;
 
-        graphics.enableScissor(rect.x() + 1, rect.y() + 1, rect.right() - 1, rect.bottom() - 1);
+        graphics.enableScissor(
+                rect.x() + 1,
+                rect.y() + 1,
+                Math.max(rect.x() + 1, rect.right() - 1),
+                Math.max(rect.y() + 1, rect.bottom() - 1)
+        );
         glass.drawRoundedFill(graphics, contentX, dotY, dotSize, dotSize, 2, ColorUtils.withAlpha(rgb, 0xFF));
         int dotBorder = ColorUtils.relativeLuminance(rgb) > 0.78 ? 0x48000000 : (active ? 0xCCFFFFFF : 0x55FFFFFF);
         glass.drawRoundedBorder(graphics, contentX, dotY, dotSize, dotSize, 2, dotBorder);

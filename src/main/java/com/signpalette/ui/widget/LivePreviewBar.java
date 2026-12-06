@@ -39,7 +39,7 @@ public final class LivePreviewBar {
 
         glass.drawGlassPanel(graphics, GlassRenderer.PanelSlot.PREVIEW_BAR, rect, GlassRenderer.RADIUS_SEGMENT);
 
-        int padX = 6;
+        int padX = rect.width() < 120 ? 4 : 6;
         int clipLeft = rect.x() + padX;
         int clipRight = rect.right() - padX;
         int textY = rect.y() + (rect.height() - font.lineHeight) / 2 + 1;
@@ -54,8 +54,18 @@ public final class LivePreviewBar {
             if (textW <= availW) {
                 graphics.centeredText(font, rich, rect.centerX(), textY, DEFAULT_PREVIEW_COLOR);
             } else {
-                // Keep trailing edited end visible when a single line exceeds narrow bar width
-                graphics.text(font, rich, clipRight - textW, textY, DEFAULT_PREVIEW_COLOR, true);
+                // Show a soft leading ellipsis and keep the active trailing end visible with full rich styling
+                String ellipsis = "…";
+                int ellipsisW = font.width(ellipsis);
+                if (availW > ellipsisW + 10) {
+                    graphics.text(font, ellipsis, clipLeft, textY, 0x99FFFFFF, false);
+                    int tailLeft = clipLeft + ellipsisW + 1;
+                    graphics.enableScissor(tailLeft, rect.y() + 1, Math.max(tailLeft, clipRight), rect.bottom() - 1);
+                    graphics.text(font, rich, clipRight - textW, textY, DEFAULT_PREVIEW_COLOR, true);
+                    graphics.disableScissor();
+                } else {
+                    graphics.text(font, rich, clipRight - textW, textY, DEFAULT_PREVIEW_COLOR, true);
+                }
             }
         } else {
             StylePanelWidget.ActiveStyles pending = StylePanelWidget.computeActiveStylesAtCursor(activeRaw, activeRaw.length());
