@@ -1,6 +1,6 @@
 # SignPalette（告示牌调色板）
 
-> **v26.3.2 · Minecraft 26.3 · Fabric 0.20.1 · Java 25 · 纯客户端 · MIT**
+> **v26.3.3 · Minecraft 26.3 · Fabric 0.20.1 · Java 25 · 纯客户端 · MIT**
 
 一个为 **Minecraft 26.3（Fabric）** 打造的纯客户端告示牌调色与排版增强 Mod。打开普通告示牌或悬挂式告示牌编辑界面时，会在两侧呈现高 DPI 抗锯齿的**液态磨砂玻璃（Liquid Frosted Glass）**纯中文工具面板，支持**单色连续取色**、**线性渐变色生成**、**单行/全文原样复制**、纯中文样式排版与实时彩色富文本预览。
 
@@ -13,11 +13,11 @@
 ### 左侧面板：单色 / 渐变双模式调色盘
 顶部内置带滑动纯白高光胶囊的玻璃分段开关 **`单色` | `渐变`**，复用同一套取色盘、色相条、Hex 编辑框与 4×4 预设色网格，紧凑高效：
 
-* **2D 饱和度 / 明度色盘（SV Box）**：支持点击定位与按住连续拖动，鼠标移出控件边界仍按 `[0, 1]` 钳制平滑响应；原生高 DPI 双环抗锯齿取色光标在极亮与极暗区域均清晰可见。
-* **水平色相彩虹条（Hue Slider）**：`0° → 360°` 平滑拖动（滑至最右端不回跳），实时刷新上方 SV 色盘（仅在色相变化时上传纹理，拖动 SV 光标零纹理上传）。
+* **2D 饱和度 / 明度色盘（SV Box）**：固定 **`64×64`** 分辨率配合 RenderPearl 线性滤波与无分支纯整数内循环生成，仅在色相变化 `> 0.001°` 时原位更新上传；支持点击定位与按住连续拖动，拖动 SV 光标零纹理上传、鼠标移出边界仍按 `[0, 1]` 钳制；2× 超采样双环抗锯齿取色光标在极亮与极暗区域均清晰可见。
+* **水平色相彩虹条（Hue Slider）**：固定 **`128×1`** 线性滤波纹理，客户端生命周期内仅生成并上传 **1 次**；`0° → 360°` 平滑拖动（滑至最右端不回跳），实时刷新上方 SV 色盘。
 * **渐变色模式（v2.0.0 新增）**：
-  * **起止色槽位 + 一键反转（`⇄`）**：默认 `#ff6b6b → #4ecdc4`（持久化至 `config/signpalette.json`），当前编辑槽位以纯白高亮外环与「正在编辑：起始色 / 终点色」提示标明；拖动色盘、色相条、修改 Hex 或点选 4×4 预设色均实时更新当前槽位。
-  * **实时水平渐变预览条**：基于 `DynamicTexture` + `NativeImage` 按需缓存生成，仅在起止色或尺寸/缩放变化时更新，零每帧重传。
+  * **起止色槽位 + 一键反转（`⇄`）**：默认 `#ff6b6b → #4ecdc4`（异步防抖持久化至 `config/signpalette.json`），当前编辑槽位以纯白高亮外环与「正在编辑：起始色 / 终点色」提示标明；拖动色盘、色相条、修改 Hex 或点选 4×4 预设色均实时更新当前槽位。
+  * **实时水平渐变预览条**：固定 **`64×1`** 线性滤波纹理，复用同一 `DynamicTexture` 实例，仅在起止色变化时纯整数原位覆写并上传，零每帧重传。
   * **智能渐变生成引擎**：支持**选中片段局部渐变**（自动继承选区前生效样式）或**整行渐变**；基于 `String.codePoints()` 完美兼容中文与 Emoji；逐字保留 `&l / &o / &n / &m / &k`（支持对已渐变文本无损重刷）；未启用下划线（`&n`）或删除线（`&m`）时自动跳过空白字符以节省长度；单字使用起始色，空文本或超出 `256` 字符上限时弹出轻提示。
 * **实时色值预览与 Hex 编辑栏**：
   * 固定 `&#` 前缀的 6 位十六进制输入框，兼容大小写及粘贴 `#eeaa6b`、`&#eeaa6b`、`0xeeaa6b`，支持双击全选、`Ctrl+A/C/V/X`、方向键选区；满 6 位自动反向同步色盘与色相条。
@@ -44,8 +44,9 @@
 * **行宽限制适配**：校验告示牌行宽时自动剥离格式代码后按可见文本像素宽度判断，同时设置 `256` 字符硬上限保障封包安全。
 * **顶部实时富文本预览条**：启用时自动微调原版标题高度，与告示牌木板保留 `8px–10px` 清晰间距；随中间走廊自适应宽度（紧凑模式下至少各留 `6px` 间隙），超长文本左侧自动显示柔和 `…` 省略号并保留带完整富文本样式的尾部内容；**悬停可预览全部 4 行完整彩色效果**。底层发往服务器的 `messages[]` 始终保持原始纯文本格式代码不变。
 
-### 视觉与兼容性
-* **原生 HiDPI 抗锯齿 & 双后端安全**：按 `Window.getGuiScale()`（`1x–4x`）生成物理像素级解析 SDF 圆角面板、九宫格遮罩与取色光标，彻底消除高缩放下的圆角锯齿；100% 基于 MC 26.3 官方 `GuiGraphicsExtractor` 与缓存 `DynamicTexture`，**零原始 OpenGL / `RenderSystem` 调用**，兼容 OpenGL 与 Vulkan 后端。
+### 视觉、性能与兼容性
+* **极速全局常驻纹理 & 九宫格 GPU 着色（v26.3.3 重构）**：彻底移除全尺寸 SDF 面板大图与开关界面销毁重建逻辑；所有程序化纹理收拢至全局常驻单例 `PaletteTextureCache`（仅在客户端退出时释放），全 Mod 总显存占用仅 **`9,225` 像素（`36.0 KB` VRAM，较旧版 4× 下 ~6.2 MB 降低约 168×）**。基于 `{2, 4, 6, 10}` 4 档极小 `(2r+3) × (2r+3)` 纯白抗锯齿九宫格遮罩 + GPU ARGB 着色（`r=10` 仅 `23×23`）与单次 `blit` 渐隐分割线，二次及以后反复开关告示牌做到 **0 次纹理创建、0 次 `NativeImage` 分配、0 次 `upload()`**，彻底消除打开告示牌时的单帧卡顿尖刺；100% 基于 MC 26.3 官方 `GuiGraphicsExtractor` 与跨后端 RenderPearl `SamplerCache`（`CLAMP_TO_EDGE + LINEAR`），**零原始 OpenGL 调用**，兼容 OpenGL 与 Vulkan 后端。
+* **异步防抖配置 & 零 GC 渲染路径（v26.3.3 新增）**：`signpalette.json` 仅在客户端启动时读盘一次，写入改为单守护线程 `300ms` 防抖异步落盘（关闭界面非阻塞 flush、拖动取色不写盘、客户端退出同步刷盘）；顶部预览条按 `(lineIndex, rawText)` 缓存富文本解析结果与 4 行悬停 Tooltip，静态 `Component` / 悬停 Tooltip / 布局与滚动快照 / 最近颜色 RGB 全面复用，消除渲染热路径 `String.format` 与 `Rect` 分配。
 * **上下分区二维避让 & 高缩放全适配（v26.3.2 重构）**：同时支持普通落地/墙面告示牌与悬挂式告示牌；动态读取底部原版「完成 / 取消」按钮真实包围盒——面板底边严格高于按钮顶边 `>= 6px` 时仅避让告示牌木板安全区（`±58px` + `>= 8px` 间隙，宽屏仍外推至 `±116px`），仅在不得不下探时强制避让底部按钮区（`±108px`）。完整支持 `2K @ 5x/6x`（`512×288`、`426×240`）与 `1080p @ 5x`（`384×216`）双侧展开；低高度下支持**鼠标滚轮平滑滚动**（`enableScissor` 裁剪 + 固定顶栏 + 细滚动条）；极端窄屏（如 `1080p @ 6x` 的 `320×180`）自动降级为右侧**单侧整合切换面板（`调色 | 样式` 标签页）**，不再锁死禁用。折叠态「展开调色板」胶囊严格约束在右边缘 `6px` 内，顶部 Tooltip 自动换行并锚定防溢出。
 
 ---
@@ -60,7 +61,7 @@
 | **Java** | `>= 25` |
 
 1. 安装对应版本的 **Fabric Loader** 与 **Fabric API**。
-2. 前往 [Releases](https://github.com/XYun553/SignPalette/releases) 下载最新版 `signpalette-26.3.2.jar`（普通玩家无需下载 `-sources.jar`），放入客户端 `.minecraft/mods/` 目录。
+2. 前往 [Releases](https://github.com/XYun553/SignPalette/releases) 下载最新版 `signpalette-26.3.3.jar`（普通玩家无需下载 `-sources.jar`），放入客户端 `.minecraft/mods/` 目录。
 3. 启动游戏，右键编辑任意普通告示牌或悬挂式告示牌即可使用（零服务端依赖，无额外前置 UI 库）。
 
 ---
@@ -117,7 +118,7 @@
 本项目基于 **Minecraft 26.3 无混淆官方命名**、**Java 25** 与 **Gradle 9.8.2**（已内置 Gradle Wrapper）：
 
 ```bash
-# 运行单元测试（JUnit 5，共 39 项）
+# 运行单元测试（JUnit 5，共 48 项）
 ./gradlew test
 
 # 编译并打包 JAR（产物位于 build/libs/）
@@ -135,16 +136,16 @@ Windows PowerShell 可将 `./gradlew` 替换为 `.\gradlew.bat`。
 src/
 ├── main/
 │   ├── java/com/signpalette/
-│   │   ├── SignPaletteClient.java        # 客户端入口
-│   │   ├── config/SignPaletteConfig.java # JSON 配置、渐变起止色与最近颜色 LRU
-│   │   ├── logic/                        # 纯 Java 核心逻辑（ColorUtils / FormatCodeEngine / GradientEngine / SignTextParser）
-│   │   ├── ui/                           # 控制器、防重叠响应式布局、HiDPI 液态玻璃渲染与独立控件
+│   │   ├── SignPaletteClient.java        # 客户端入口与退出生命周期清理
+│   │   ├── config/SignPaletteConfig.java # JSON 配置、异步防抖写盘与最近颜色 LRU
+│   │   ├── logic/                        # 纯 Java 核心逻辑（ColorUtils / FormatCodeEngine / GradientEngine / SignTextParser / PreviewLineCache）
+│   │   ├── ui/                           # 控制器、二维避让响应式布局、全局常驻纹理缓存、九宫格液态玻璃渲染与独立控件
 │   │   └── mixin/                        # AbstractSignEditScreen 与 TextFieldHelper 轻量级接入
 │   └── resources/
 │       ├── fabric.mod.json
 │       ├── signpalette.mixins.json
 │       └── assets/signpalette/lang/      # zh_cn.json（纯中文）与 en_us.json
-└── test/                                 # JUnit 5 单元测试（颜色、插入与复制、渐变、解析、配置、多分辨率布局）
+└── test/                                 # JUnit 5 单元测试（颜色、插入与复制、渐变、解析与预览缓存、异步配置、多分辨率布局、纹理缓存复用）
 ```
 
 ---

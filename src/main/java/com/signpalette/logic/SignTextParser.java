@@ -53,7 +53,7 @@ public final class SignTextParser {
         while (i < len) {
             if (isHexCodeAt(raw, i)) {
                 flushSpan(spans, buffer, color, bold, italic, underlined, strikethrough, obfuscated);
-                color = Integer.parseInt(raw.substring(i + 2, i + 8), 16);
+                color = ColorUtils.parseHex6At(raw, i + 2);
                 bold = false;
                 italic = false;
                 underlined = false;

@@ -8,6 +8,9 @@ import java.util.Optional;
  */
 public final class ColorUtils {
 
+    private static final char[] HEX_LOWER = "0123456789abcdef".toCharArray();
+    private static final char[] HEX_UPPER = "0123456789ABCDEF".toCharArray();
+
     private ColorUtils() {
     }
 
@@ -141,11 +144,41 @@ public final class ColorUtils {
     }
 
     /**
-     * Formats packed RGB as a 6-character hex string (without prefix).
+     * Formats packed RGB as a 6-character hex string (without prefix) using a fast lookup table
+     * (zero {@code String.format} / {@code Formatter} overhead).
      */
     public static String rgbToHex(int rgb, boolean uppercase) {
-        int masked = rgb & 0x00FFFFFF;
-        return String.format(Locale.ROOT, uppercase ? "%06X" : "%06x", masked);
+        char[] table = uppercase ? HEX_UPPER : HEX_LOWER;
+        char[] out = new char[6];
+        out[0] = table[(rgb >>> 20) & 0xF];
+        out[1] = table[(rgb >>> 16) & 0xF];
+        out[2] = table[(rgb >>> 12) & 0xF];
+        out[3] = table[(rgb >>> 8) & 0xF];
+        out[4] = table[(rgb >>> 4) & 0xF];
+        out[5] = table[rgb & 0xF];
+        return new String(out);
+    }
+
+    /**
+     * Parses 6 ASCII hexadecimal digits starting at {@code offset} inside {@code s} without allocating a substring.
+     */
+    public static int parseHex6At(CharSequence s, int offset) {
+        int val = 0;
+        for (int i = 0; i < 6; i++) {
+            char c = s.charAt(offset + i);
+            int digit;
+            if (c >= '0' && c <= '9') {
+                digit = c - '0';
+            } else if (c >= 'a' && c <= 'f') {
+                digit = c - 'a' + 10;
+            } else if (c >= 'A' && c <= 'F') {
+                digit = c - 'A' + 10;
+            } else {
+                throw new IllegalArgumentException("Invalid hex digit '" + c + "' at index " + (offset + i));
+            }
+            val = (val << 4) | digit;
+        }
+        return val;
     }
 
     /**

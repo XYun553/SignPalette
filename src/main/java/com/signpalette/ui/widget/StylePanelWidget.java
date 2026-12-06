@@ -1,6 +1,7 @@
 package com.signpalette.ui.widget;
 
 import com.mojang.blaze3d.platform.cursor.CursorTypes;
+import com.signpalette.logic.ColorUtils;
 import com.signpalette.logic.SignTextParser;
 import com.signpalette.ui.PaletteLayout;
 import com.signpalette.ui.render.GlassRenderer;
@@ -26,23 +27,53 @@ public final class StylePanelWidget {
     private static final long COPY_FEEDBACK_MS = 1500L;
     private static final long COPY_FADE_OUT_MS = 280L;
 
-    public record StyleEntry(char code, String labelKey, String tooltipKey, Style labelStyle) {
+    private static final Component HEADER_STYLES = Component.translatable("signpalette.panel.styles");
+    private static final Component HEADER_COPY = Component.translatable("signpalette.section.copy");
+    private static final Component HEADER_ACTIONS = Component.translatable("signpalette.section.actions");
+    private static final Component BTN_COPIED = Component.translatable("signpalette.button.copied");
+    private static final Component BTN_COPY_LINE = Component.translatable("signpalette.button.copy_line");
+    private static final Component BTN_COPY_ALL = Component.translatable("signpalette.button.copy_all");
+    private static final Component BTN_CLEAR_LINE = Component.translatable("signpalette.button.clear_line");
+    private static final Component BTN_HIDE_PANEL = Component.translatable("signpalette.button.hide_panel");
+    private static final Component TIP_COPY_LINE = Component.translatable("signpalette.tooltip.copy_line");
+    private static final Component TIP_COPY_ALL = Component.translatable("signpalette.tooltip.copy_all");
+    private static final Component TIP_CLEAR_LINE = Component.translatable("signpalette.tooltip.clear_line");
+    private static final Component TIP_CLEAR_LINE_EMPTY = Component.translatable("signpalette.tooltip.clear_line_empty");
+    private static final Component TIP_HIDE_PANEL = Component.translatable("signpalette.tooltip.hide_panel");
+
+    private static final ActiveStyles EMPTY_STYLES = new ActiveStyles(null, false, false, false, false, false);
+
+    public record StyleEntry(char code, Component label, Component tooltip) {
+        private static StyleEntry of(char code, String labelKey, String tooltipKey, Style labelStyle) {
+            return new StyleEntry(
+                    code,
+                    Component.translatable(labelKey).withStyle(labelStyle),
+                    Component.translatable(tooltipKey)
+            );
+        }
     }
 
     private static final List<StyleEntry> ENTRIES = List.of(
-            new StyleEntry('l', "signpalette.style.bold", "signpalette.tooltip.style.bold",
+            StyleEntry.of('l', "signpalette.style.bold", "signpalette.tooltip.style.bold",
                     Style.EMPTY.withBold(true)),
-            new StyleEntry('o', "signpalette.style.italic", "signpalette.tooltip.style.italic",
+            StyleEntry.of('o', "signpalette.style.italic", "signpalette.tooltip.style.italic",
                     Style.EMPTY.withItalic(true)),
-            new StyleEntry('n', "signpalette.style.underline", "signpalette.tooltip.style.underline",
+            StyleEntry.of('n', "signpalette.style.underline", "signpalette.tooltip.style.underline",
                     Style.EMPTY.withUnderlined(true)),
-            new StyleEntry('m', "signpalette.style.strikethrough", "signpalette.tooltip.style.strikethrough",
+            StyleEntry.of('m', "signpalette.style.strikethrough", "signpalette.tooltip.style.strikethrough",
                     Style.EMPTY.withStrikethrough(true)),
-            new StyleEntry('k', "signpalette.style.obfuscated", "signpalette.tooltip.style.obfuscated",
+            StyleEntry.of('k', "signpalette.style.obfuscated", "signpalette.tooltip.style.obfuscated",
                     Style.EMPTY),
-            new StyleEntry('r', "signpalette.style.reset", "signpalette.tooltip.style.reset",
+            StyleEntry.of('r', "signpalette.style.reset", "signpalette.tooltip.style.reset",
                     Style.EMPTY)
     );
+
+    // Cached active-style and format-code presence per (line, cursorPos)
+    private String cachedLineForStyles;
+    private int cachedCursorForStyles = Integer.MIN_VALUE;
+    private ActiveStyles cachedActiveStyles = EMPTY_STYLES;
+    private String cachedLineForHasCodes;
+    private boolean cachedHasCodes;
 
     private final float[] styleHover = new float[ENTRIES.size()];
     private final float[] stylePress = new float[ENTRIES.size()];
@@ -145,9 +176,9 @@ public final class StylePanelWidget {
         long nowMs = Util.getMillis();
 
         // --- Section 1: 文本样式 ---
-        graphics.text(font, Component.translatable("signpalette.panel.styles"), headerX, layout.styleHeaderY(), 0x99FFFFFF, false);
+        graphics.text(font, HEADER_STYLES, headerX, layout.styleHeaderY(), 0x99FFFFFF, false);
 
-        ActiveStyles active = computeActiveStylesAtCursor(currentLine, cursorPos);
+        ActiveStyles active = getCachedActiveStyles(currentLine, cursorPos);
         PaletteLayout.Rect[] buttons = layout.styleButtons();
         for (int i = 0; i < ENTRIES.size() && i < buttons.length; i++) {
             StyleEntry entry = ENTRIES.get(i);
@@ -182,19 +213,18 @@ public final class StylePanelWidget {
                     0.0f
             );
 
-            Component label = Component.translatable(entry.labelKey()).withStyle(entry.labelStyle());
             int textColor = isActive ? 0xFFFFFFFF : (hovered ? 0xFAFFFFFF : 0xEBFFFFFF);
-            drawCenteredClipped(graphics, font, rect, label, textColor);
+            drawCenteredClipped(graphics, font, rect, entry.label(), textColor);
 
             if (hovered) {
-                graphics.setTooltipForNextFrame(font, Component.translatable(entry.tooltipKey()), mouseX, mouseY);
+                graphics.setTooltipForNextFrame(font, entry.tooltip(), mouseX, mouseY);
             }
         }
 
         glass.drawHairlineDivider(graphics, divX, layout.divider1Y(), divW, 0x24);
 
         // --- Section 2: 内容复制 ---
-        graphics.text(font, Component.translatable("signpalette.section.copy"), headerX, layout.copyHeaderY(), 0x99FFFFFF, false);
+        graphics.text(font, HEADER_COPY, headerX, layout.copyHeaderY(), 0x99FFFFFF, false);
 
         PaletteLayout.Rect copyLineRect = layout.copyLineButton();
         boolean copyLineHovered = copyLineRect.contains(mouseX, mouseY);
@@ -218,10 +248,9 @@ public final class StylePanelWidget {
                 true,
                 copyLineGlow
         );
-        Component copyLineLabel = Component.translatable(lineCopied ? "signpalette.button.copied" : "signpalette.button.copy_line");
-        drawCenteredClipped(graphics, font, copyLineRect, copyLineLabel, lineCopied ? 0xFFFFFFFF : 0xEBFFFFFF);
+        drawCenteredClipped(graphics, font, copyLineRect, lineCopied ? BTN_COPIED : BTN_COPY_LINE, lineCopied ? 0xFFFFFFFF : 0xEBFFFFFF);
         if (copyLineHovered) {
-            graphics.setTooltipForNextFrame(font, Component.translatable("signpalette.tooltip.copy_line"), mouseX, mouseY);
+            graphics.setTooltipForNextFrame(font, TIP_COPY_LINE, mouseX, mouseY);
         }
 
         PaletteLayout.Rect copyAllRect = layout.copyAllButton();
@@ -246,18 +275,17 @@ public final class StylePanelWidget {
                 true,
                 copyAllGlow
         );
-        Component copyAllLabel = Component.translatable(allCopied ? "signpalette.button.copied" : "signpalette.button.copy_all");
-        drawCenteredClipped(graphics, font, copyAllRect, copyAllLabel, allCopied ? 0xFFFFFFFF : 0xEBFFFFFF);
+        drawCenteredClipped(graphics, font, copyAllRect, allCopied ? BTN_COPIED : BTN_COPY_ALL, allCopied ? 0xFFFFFFFF : 0xEBFFFFFF);
         if (copyAllHovered) {
-            graphics.setTooltipForNextFrame(font, Component.translatable("signpalette.tooltip.copy_all"), mouseX, mouseY);
+            graphics.setTooltipForNextFrame(font, TIP_COPY_ALL, mouseX, mouseY);
         }
 
         glass.drawHairlineDivider(graphics, divX, layout.divider2Y(), divW, 0x20);
 
         // --- Section 3: 快捷操作 (lighter visual weight) ---
-        graphics.text(font, Component.translatable("signpalette.section.actions"), headerX, layout.actionHeaderY(), 0x7EFFFFFF, false);
+        graphics.text(font, HEADER_ACTIONS, headerX, layout.actionHeaderY(), 0x7EFFFFFF, false);
 
-        boolean hasCodes = SignTextParser.hasFormatCodes(currentLine);
+        boolean hasCodes = getCachedHasCodes(currentLine);
         PaletteLayout.Rect clearRect = layout.clearLineButton();
         boolean clearHovered = clearRect.contains(mouseX, mouseY);
         if (clearHovered) {
@@ -281,14 +309,11 @@ public final class StylePanelWidget {
                 graphics,
                 font,
                 clearRect,
-                Component.translatable("signpalette.button.clear_line"),
+                BTN_CLEAR_LINE,
                 hasCodes ? (clearHovered ? 0xF5FFFFFF : 0xD4FFFFFF) : 0x5EFFFFFF
         );
         if (clearHovered) {
-            Component tip = Component.translatable(
-                    hasCodes ? "signpalette.tooltip.clear_line" : "signpalette.tooltip.clear_line_empty"
-            );
-            graphics.setTooltipForNextFrame(font, tip, mouseX, mouseY);
+            graphics.setTooltipForNextFrame(font, hasCodes ? TIP_CLEAR_LINE : TIP_CLEAR_LINE_EMPTY, mouseX, mouseY);
         }
 
         PaletteLayout.Rect hideRect = layout.collapseButton();
@@ -314,11 +339,11 @@ public final class StylePanelWidget {
                 graphics,
                 font,
                 hideRect,
-                Component.translatable("signpalette.button.hide_panel"),
+                BTN_HIDE_PANEL,
                 hideHovered ? 0xF5FFFFFF : 0xD0FFFFFF
         );
         if (hideHovered) {
-            graphics.setTooltipForNextFrame(font, Component.translatable("signpalette.tooltip.hide_panel"), mouseX, mouseY);
+            graphics.setTooltipForNextFrame(font, TIP_HIDE_PANEL, mouseX, mouseY);
         }
     }
 
@@ -359,12 +384,36 @@ public final class StylePanelWidget {
         }
     }
 
+    private ActiveStyles getCachedActiveStyles(String raw, int cursorPos) {
+        String safe = raw == null ? "" : raw;
+        if (cachedCursorForStyles == cursorPos
+                && (cachedLineForStyles == safe || (cachedLineForStyles != null && cachedLineForStyles.equals(safe)))) {
+            cachedLineForStyles = safe;
+            return cachedActiveStyles;
+        }
+        cachedLineForStyles = safe;
+        cachedCursorForStyles = cursorPos;
+        cachedActiveStyles = computeActiveStylesAtCursor(safe, cursorPos);
+        return cachedActiveStyles;
+    }
+
+    private boolean getCachedHasCodes(String raw) {
+        String safe = raw == null ? "" : raw;
+        if (cachedLineForHasCodes == safe || (cachedLineForHasCodes != null && cachedLineForHasCodes.equals(safe))) {
+            cachedLineForHasCodes = safe;
+            return cachedHasCodes;
+        }
+        cachedLineForHasCodes = safe;
+        cachedHasCodes = SignTextParser.hasFormatCodes(safe);
+        return cachedHasCodes;
+    }
+
     /**
      * Evaluates the effective color and formatting state at {@code cursorPos} following Minecraft rules.
      */
     public static ActiveStyles computeActiveStylesAtCursor(String raw, int cursorPos) {
         if (raw == null || raw.isEmpty()) {
-            return new ActiveStyles(null, false, false, false, false, false);
+            return EMPTY_STYLES;
         }
         int limit = Math.max(0, Math.min(cursorPos, raw.length()));
         Integer color = null;
@@ -377,7 +426,7 @@ public final class StylePanelWidget {
         int i = 0;
         while (i < limit) {
             if (i + 8 <= limit && SignTextParser.isHexCodeAt(raw, i)) {
-                color = Integer.parseInt(raw.substring(i + 2, i + 8), 16);
+                color = ColorUtils.parseHex6At(raw, i + 2);
                 bold = false;
                 italic = false;
                 underlined = false;

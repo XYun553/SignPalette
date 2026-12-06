@@ -74,4 +74,43 @@ class SignPaletteConfigTest {
         assertEquals("000009", cfg.getRecentColors().getFirst());
         assertEquals("000002", cfg.getRecentColors().getLast());
     }
+
+    @Test
+    void saveAsyncDebouncesBurstAndSkipsWhenNotDirty(@TempDir Path tempDir) {
+        Path file = tempDir.resolve("signpalette.json");
+        SignPaletteConfig cfg = SignPaletteConfig.load(file);
+        cfg.setDebounceDelayMs(80L);
+
+        // Clean config performs zero async writes
+        assertFalse(cfg.isDirty());
+        cfg.saveAsync();
+        cfg.flushAsyncIfDirty();
+        cfg.flushSync();
+        assertEquals(0, cfg.getAsyncWriteCount());
+
+        // Setting the same value does not mark dirty
+        cfg.setPanelCollapsed(false);
+        assertFalse(cfg.isDirty());
+
+        // Rapid burst of edits coalesces into a single background write when flushed
+        cfg.setPanelCollapsed(true);
+        cfg.saveAsync();
+        cfg.setGradientStartColor("123456");
+        cfg.saveAsync();
+        cfg.setGradientEndColor("abcdef");
+        cfg.recordRecentColor("fedcba");
+        cfg.saveAsync();
+        assertTrue(cfg.isDirty());
+
+        cfg.flushAsyncIfDirty();
+        cfg.flushSync();
+        assertFalse(cfg.isDirty());
+        assertEquals(1, cfg.getAsyncWriteCount());
+
+        SignPaletteConfig reloaded = SignPaletteConfig.load(file);
+        assertTrue(reloaded.isPanelCollapsed());
+        assertEquals("123456", reloaded.getGradientStartColor());
+        assertEquals("abcdef", reloaded.getGradientEndColor());
+        assertEquals("fedcba", reloaded.getRecentColors().getFirst());
+    }
 }

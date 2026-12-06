@@ -5,17 +5,29 @@ import com.signpalette.logic.ColorUtils;
 import com.signpalette.ui.PaletteLayout;
 import com.signpalette.ui.render.ColorWheelTextures;
 import com.signpalette.ui.render.GlassRenderer;
+import com.signpalette.ui.render.PaletteTextureCache;
+import com.signpalette.ui.render.PaletteTextureMath;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
-import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.Style;
 
 /**
  * Compact gradient endpoint selector (起始色 / ⇄ / 终点色), active-slot caption,
- * and cached HiDPI horizontal linear gradient preview bar.
+ * and persistent {@code 64×1} linearly-filtered horizontal gradient preview bar.
+ * Static labels and hover tooltips are cached for zero steady-state allocations.
  */
 public final class GradientControlsWidget {
+
+    private static final float U_MIN = 0.5f / PaletteTextureMath.GRADIENT_TEX_WIDTH;
+    private static final float U_MAX = 1.0f - U_MIN;
+
+    private static final Component LABEL_START = Component.translatable("signpalette.gradient.start");
+    private static final Component LABEL_END = Component.translatable("signpalette.gradient.end");
+    private static final Component LABEL_SWAP = Component.translatable("signpalette.button.swap_gradient");
+    private static final Component EDITING_START = Component.translatable("signpalette.gradient.editing_start");
+    private static final Component EDITING_END = Component.translatable("signpalette.gradient.editing_end");
+    private static final Component TIP_SWAP = Component.translatable("signpalette.tooltip.swap_gradient");
 
     private float startHover;
     private float startPress;
@@ -28,6 +40,14 @@ public final class GradientControlsWidget {
     private boolean startPressed;
     private boolean endPressed;
     private boolean swapPressed;
+
+    // Hover tooltip cache (rebuilt strictly when hovered target or endpoint colors change)
+    private int cachedTipKind;
+    private int cachedTipStartRgb = -1;
+    private int cachedTipEndRgb = -1;
+    private boolean cachedTipEditingStart;
+    private boolean cachedTipUppercase;
+    private Component cachedTip;
 
     public boolean mouseClicked(
             PaletteLayout layout,
@@ -97,110 +117,106 @@ public final class GradientControlsWidget {
         swapPress = GlassRenderer.approach(swapPress, swapPressed ? 1.0f : 0.0f, dtSeconds, 0.03f);
         barHover = GlassRenderer.approach(barHover, barHovered ? 1.0f : 0.0f, dtSeconds, 0.042f);
 
-        renderSlot(
-                graphics, font, glass, startRect, startRgb, editingStart,
-                startHover, startPress, Component.translatable("signpalette.gradient.start")
-        );
-        renderSlot(
-                graphics, font, glass, endRect, endRgb, !editingStart,
-                endHover, endPress, Component.translatable("signpalette.gradient.end")
-        );
+        renderSlot(graphics, font, glass, startRect, startRgb, editingStart, startHover, startPress, LABEL_START);
+        renderSlot(graphics, font, glass, endRect, endRgb, !editingStart, endHover, endPress, LABEL_END);
 
         // Swap button "⇄"
         glass.drawGlassButton(graphics, swapRect, GlassRenderer.RADIUS_CONTROL, swapHover, swapPress, false, true, true, 0.0f);
         int swapTextY = swapRect.y() + (swapRect.height() - font.lineHeight) / 2 + 1;
-        graphics.centeredText(
-                font,
-                Component.translatable("signpalette.button.swap_gradient"),
-                swapRect.centerX(),
-                swapTextY,
-                swapHovered ? 0xF5FFFFFF : 0xCCFFFFFF
-        );
+        graphics.centeredText(font, LABEL_SWAP, swapRect.centerX(), swapTextY, swapHovered ? 0xF5FFFFFF : 0xCCFFFFFF);
 
         // Subtle "正在编辑：起始色 / 终点色" caption when vertical space permits
         int hintY = layout.gradEditingLabelY();
         if (hintY >= 0) {
             int activeRgb = editingStart ? startRgb : endRgb;
-            Component caption = Component.translatable(
-                    editingStart ? "signpalette.gradient.editing_start" : "signpalette.gradient.editing_end"
-            );
+            Component caption = editingStart ? EDITING_START : EDITING_END;
             int capW = font.width(caption);
             int dotSize = 4;
             int totalW = dotSize + 3 + capW;
             int startX = barRect.centerX() - totalW / 2;
-            glass.drawRoundedFill(graphics, startX, hintY + 2, dotSize, dotSize, 2, ColorUtils.withAlpha(activeRgb, 0xFF));
-            glass.drawRoundedBorder(graphics, startX, hintY + 2, dotSize, dotSize, 2, 0x66FFFFFF);
+            glass.drawRoundedFill(graphics, startX, hintY + 2, dotSize, dotSize, GlassRenderer.RADIUS_RECENT, ColorUtils.withAlpha(activeRgb, 0xFF));
+            glass.drawRoundedBorder(graphics, startX, hintY + 2, dotSize, dotSize, GlassRenderer.RADIUS_RECENT, 0x66FFFFFF);
             graphics.text(font, caption, startX + dotSize + 3, hintY, 0xA8FFFFFF, false);
         }
 
-        // Cached horizontal linear gradient preview bar (zero per-frame GPU uploads)
+        // Persistent 64×1 linear gradient preview bar (zero per-frame GPU uploads)
         if (!barRect.isEmpty()) {
-            ColorWheelTextures.TextureHandle handle = textures.getGradientTexture(
-                    barRect.width(),
-                    barRect.height(),
-                    glass.getPixelScale(),
-                    startRgb,
-                    endRgb
-            );
+            int barRadius = barRect.height() >= 8 ? GlassRenderer.RADIUS_SWATCH : GlassRenderer.RADIUS_RECENT;
+            PaletteTextureCache.DynamicHandle handle = textures.getGradientTexture(startRgb, endRgb);
             if (handle != null) {
-                graphics.blit(
-                        RenderPipelines.GUI_TEXTURED,
-                        handle.id(),
+                glass.drawRoundedDynamicTexture(
+                        graphics,
+                        handle,
                         barRect.x(),
                         barRect.y(),
-                        0.0f,
-                        0.0f,
                         barRect.width(),
                         barRect.height(),
-                        handle.texWidth(),
-                        handle.texHeight(),
-                        handle.texWidth(),
-                        handle.texHeight(),
-                        0xFFFFFFFF
+                        barRadius,
+                        U_MIN,
+                        U_MAX,
+                        0.5f,
+                        0.5f
                 );
             }
-            int barRadius = Math.max(1, Math.min(GlassRenderer.RADIUS_SWATCH, barRect.height() / 2));
             int borderCol = ColorUtils.lerpArgb(0x36FFFFFF, 0x7AFFFFFF, barHover);
             glass.drawRoundedBorder(graphics, barRect.x(), barRect.y(), barRect.width(), barRect.height(), barRadius, borderCol);
         }
 
-        // Tooltips
-        String startCode = "&#" + ColorUtils.rgbToHex(startRgb, uppercaseHex);
-        String endCode = "&#" + ColorUtils.rgbToHex(endRgb, uppercaseHex);
-        if (startHovered) {
-            Component styled = Component.literal(startCode).withStyle(Style.EMPTY.withColor(PresetColorGrid.readableTooltipRgb(startRgb)));
+        // Tooltips (computed lazily ONLY while hovered, then cached)
+        if (swapHovered) {
+            graphics.setTooltipForNextFrame(font, TIP_SWAP, mouseX, mouseY);
+        } else if (startHovered || endHovered || barHovered) {
+            int kind = startHovered ? 1 : (endHovered ? 2 : 3);
             graphics.setTooltipForNextFrame(
                     font,
-                    Component.translatable(
-                            editingStart ? "signpalette.tooltip.gradient_start_active" : "signpalette.tooltip.gradient_start",
-                            styled
-                    ),
-                    mouseX,
-                    mouseY
-            );
-        } else if (endHovered) {
-            Component styled = Component.literal(endCode).withStyle(Style.EMPTY.withColor(PresetColorGrid.readableTooltipRgb(endRgb)));
-            graphics.setTooltipForNextFrame(
-                    font,
-                    Component.translatable(
-                            !editingStart ? "signpalette.tooltip.gradient_end_active" : "signpalette.tooltip.gradient_end",
-                            styled
-                    ),
-                    mouseX,
-                    mouseY
-            );
-        } else if (swapHovered) {
-            graphics.setTooltipForNextFrame(font, Component.translatable("signpalette.tooltip.swap_gradient"), mouseX, mouseY);
-        } else if (barHovered) {
-            Component cStart = Component.literal(startCode).withStyle(Style.EMPTY.withColor(PresetColorGrid.readableTooltipRgb(startRgb)));
-            Component cEnd = Component.literal(endCode).withStyle(Style.EMPTY.withColor(PresetColorGrid.readableTooltipRgb(endRgb)));
-            graphics.setTooltipForNextFrame(
-                    font,
-                    Component.translatable("signpalette.tooltip.gradient_preview", cStart, cEnd),
+                    getOrBuildTooltip(kind, startRgb, endRgb, editingStart, uppercaseHex),
                     mouseX,
                     mouseY
             );
         }
+    }
+
+    private Component getOrBuildTooltip(int kind, int startRgb, int endRgb, boolean editingStart, boolean uppercaseHex) {
+        if (cachedTip != null
+                && cachedTipKind == kind
+                && cachedTipStartRgb == startRgb
+                && cachedTipEndRgb == endRgb
+                && cachedTipEditingStart == editingStart
+                && cachedTipUppercase == uppercaseHex) {
+            return cachedTip;
+        }
+        Component built = switch (kind) {
+            case 1 -> {
+                Component styled = Component.literal("&#" + ColorUtils.rgbToHex(startRgb, uppercaseHex))
+                        .withStyle(Style.EMPTY.withColor(PresetColorGrid.readableTooltipRgb(startRgb)));
+                yield Component.translatable(
+                        editingStart ? "signpalette.tooltip.gradient_start_active" : "signpalette.tooltip.gradient_start",
+                        styled
+                );
+            }
+            case 2 -> {
+                Component styled = Component.literal("&#" + ColorUtils.rgbToHex(endRgb, uppercaseHex))
+                        .withStyle(Style.EMPTY.withColor(PresetColorGrid.readableTooltipRgb(endRgb)));
+                yield Component.translatable(
+                        !editingStart ? "signpalette.tooltip.gradient_end_active" : "signpalette.tooltip.gradient_end",
+                        styled
+                );
+            }
+            default -> {
+                Component cStart = Component.literal("&#" + ColorUtils.rgbToHex(startRgb, uppercaseHex))
+                        .withStyle(Style.EMPTY.withColor(PresetColorGrid.readableTooltipRgb(startRgb)));
+                Component cEnd = Component.literal("&#" + ColorUtils.rgbToHex(endRgb, uppercaseHex))
+                        .withStyle(Style.EMPTY.withColor(PresetColorGrid.readableTooltipRgb(endRgb)));
+                yield Component.translatable("signpalette.tooltip.gradient_preview", cStart, cEnd);
+            }
+        };
+        cachedTipKind = kind;
+        cachedTipStartRgb = startRgb;
+        cachedTipEndRgb = endRgb;
+        cachedTipEditingStart = editingStart;
+        cachedTipUppercase = uppercaseHex;
+        cachedTip = built;
+        return built;
     }
 
     private static void renderSlot(
@@ -234,9 +250,9 @@ public final class GradientControlsWidget {
                 Math.max(rect.x() + 1, rect.right() - 1),
                 Math.max(rect.y() + 1, rect.bottom() - 1)
         );
-        glass.drawRoundedFill(graphics, contentX, dotY, dotSize, dotSize, 2, ColorUtils.withAlpha(rgb, 0xFF));
+        glass.drawRoundedFill(graphics, contentX, dotY, dotSize, dotSize, GlassRenderer.RADIUS_RECENT, ColorUtils.withAlpha(rgb, 0xFF));
         int dotBorder = ColorUtils.relativeLuminance(rgb) > 0.78 ? 0x48000000 : (active ? 0xCCFFFFFF : 0x55FFFFFF);
-        glass.drawRoundedBorder(graphics, contentX, dotY, dotSize, dotSize, 2, dotBorder);
+        glass.drawRoundedBorder(graphics, contentX, dotY, dotSize, dotSize, GlassRenderer.RADIUS_RECENT, dotBorder);
 
         int textY = rect.y() + (rect.height() - font.lineHeight) / 2 + 1;
         graphics.text(font, label, contentX + dotSize + gap, textY, active ? 0xF7FFFFFF : 0xC8FFFFFF, true);

@@ -16,16 +16,24 @@ import java.util.function.Consumer;
 
 /**
  * 4x4 curated preset color grid paired with an optional single-row 8-slot LRU recent-colors bar.
+ * Computes cell geometry with primitive ints and caches recent RGB values + static labels/tooltips
+ * for zero steady-state allocations per render frame.
  */
 public final class PresetColorGrid {
 
     private static final int COLS = 4;
     private static final int ROWS = 4;
 
-    public record PresetColor(String translationKey, String hexLower, int rgb) {
+    private static final Component SECTION_PRESETS = Component.translatable("signpalette.section.presets");
+    private static final Component SECTION_RECENT = Component.translatable("signpalette.section.recent");
+    private static final Component NAME_WARM_APRICOT = Component.translatable("signpalette.color.warm_apricot");
+    private static final Component NAME_MINT_CYAN = Component.translatable("signpalette.color.mint_cyan");
+
+    public record PresetColor(String translationKey, Component displayName, String hexLower, int rgb) {
         private static PresetColor of(String key, String hex) {
             String lower = hex.toLowerCase(Locale.ROOT);
-            return new PresetColor("signpalette.color." + key, lower, Integer.parseInt(lower, 16));
+            String fullKey = "signpalette.color." + key;
+            return new PresetColor(fullKey, Component.translatable(fullKey), lower, Integer.parseInt(lower, 16));
         }
     }
 
@@ -60,6 +68,16 @@ public final class PresetColorGrid {
     private final float[] recentHover = new float[SignPaletteConfig.MAX_RECENT_COLORS];
     private final float[] recentPress = new float[SignPaletteConfig.MAX_RECENT_COLORS];
 
+    // Cached parsed RGBs for recent colors to avoid per-frame Optional/normalizeHex allocations
+    private final String[] cachedRecentHex = new String[SignPaletteConfig.MAX_RECENT_COLORS];
+    private final int[] cachedRecentRgb = new int[SignPaletteConfig.MAX_RECENT_COLORS];
+
+    // Cached hover tooltip
+    private boolean cachedTipIsPreset;
+    private String cachedTipHex;
+    private boolean cachedTipUpper;
+    private Component cachedTip;
+
     private int pressedPresetIndex = -1;
     private int pressedRecentIndex = -1;
 
@@ -72,9 +90,17 @@ public final class PresetColorGrid {
     ) {
         PaletteLayout.Rect grid = layout.presetGrid();
         if (grid.contains(mouseX, mouseY)) {
+            int gap = layout.presetGap();
+            int usableW = Math.max(COLS, grid.width() - gap * (COLS - 1));
+            int usableH = Math.max(ROWS, grid.height() - gap * (ROWS - 1));
             for (int i = 0; i < PRESETS.size(); i++) {
-                PaletteLayout.Rect cell = computeGridCell(grid, COLS, ROWS, layout.presetGap(), i % COLS, i / COLS);
-                if (cell.contains(mouseX, mouseY)) {
+                int col = i % COLS;
+                int row = i / COLS;
+                int x0 = grid.x() + (usableW * col) / COLS + col * gap;
+                int x1 = grid.x() + (usableW * (col + 1)) / COLS + col * gap;
+                int y0 = grid.y() + (usableH * row) / ROWS + row * gap;
+                int y1 = grid.y() + (usableH * (row + 1)) / ROWS + row * gap;
+                if (mouseX >= x0 && mouseX < Math.max(x0 + 1, x1) && mouseY >= y0 && mouseY < Math.max(y0 + 1, y1)) {
                     pressedPresetIndex = i;
                     onColorPicked.accept(PRESETS.get(i).hexLower());
                     return true;
@@ -85,17 +111,14 @@ public final class PresetColorGrid {
         if (layout.showRecentRow()) {
             PaletteLayout.Rect recentRect = layout.recentRow();
             if (recentRect.contains(mouseX, mouseY)) {
-                int count = Math.min(recentColors.size(), SignPaletteConfig.MAX_RECENT_COLORS);
+                int cols = SignPaletteConfig.MAX_RECENT_COLORS;
+                int gap = layout.recentGap();
+                int usableW = Math.max(cols, recentRect.width() - gap * (cols - 1));
+                int count = Math.min(recentColors.size(), cols);
                 for (int i = 0; i < count; i++) {
-                    PaletteLayout.Rect slot = computeGridCell(
-                            recentRect,
-                            SignPaletteConfig.MAX_RECENT_COLORS,
-                            1,
-                            layout.recentGap(),
-                            i,
-                            0
-                    );
-                    if (slot.contains(mouseX, mouseY)) {
+                    int x0 = recentRect.x() + (usableW * i) / cols + i * gap;
+                    int x1 = recentRect.x() + (usableW * (i + 1)) / cols + i * gap;
+                    if (mouseX >= x0 && mouseX < Math.max(x0 + 1, x1)) {
                         pressedRecentIndex = i;
                         onColorPicked.accept(recentColors.get(i));
                         return true;
@@ -124,33 +147,29 @@ public final class PresetColorGrid {
             float dtSeconds
     ) {
         if (layout.showSectionLabels()) {
-            graphics.text(
-                    font,
-                    Component.translatable("signpalette.section.presets"),
-                    layout.presetGrid().x(),
-                    layout.presetLabelY(),
-                    0x8EFFFFFF,
-                    false
-            );
+            graphics.text(font, SECTION_PRESETS, layout.presetGrid().x(), layout.presetLabelY(), 0x8EFFFFFF, false);
             if (layout.showRecentRow()) {
-                graphics.text(
-                        font,
-                        Component.translatable("signpalette.section.recent"),
-                        layout.recentRow().x(),
-                        layout.recentLabelY(),
-                        0x8EFFFFFF,
-                        false
-                );
+                graphics.text(font, SECTION_RECENT, layout.recentRow().x(), layout.recentLabelY(), 0x8EFFFFFF, false);
             }
         }
 
-        // 4x4 Preset color grid
+        // 4x4 Preset color grid (primitive coordinates — zero Rect allocations)
         PaletteLayout.Rect grid = layout.presetGrid();
+        int presetGap = layout.presetGap();
+        int presetUsableW = Math.max(COLS, grid.width() - presetGap * (COLS - 1));
+        int presetUsableH = Math.max(ROWS, grid.height() - presetGap * (ROWS - 1));
         int presetRadius = layout.isCompact() ? GlassRenderer.RADIUS_RECENT : GlassRenderer.RADIUS_SWATCH;
+
         for (int i = 0; i < PRESETS.size(); i++) {
             PresetColor preset = PRESETS.get(i);
-            PaletteLayout.Rect cell = computeGridCell(grid, COLS, ROWS, layout.presetGap(), i % COLS, i / COLS);
-            boolean hovered = cell.contains(mouseX, mouseY);
+            int col = i & 3;
+            int row = i >>> 2;
+            int x0 = grid.x() + (presetUsableW * col) / COLS + col * presetGap;
+            int cw = Math.max(1, grid.x() + (presetUsableW * (col + 1)) / COLS + col * presetGap - x0);
+            int y0 = grid.y() + (presetUsableH * row) / ROWS + row * presetGap;
+            int ch = Math.max(1, grid.y() + (presetUsableH * (row + 1)) / ROWS + row * presetGap - y0);
+
+            boolean hovered = mouseX >= x0 && mouseX < x0 + cw && mouseY >= y0 && mouseY < y0 + ch;
             if (hovered) {
                 graphics.requestCursor(CursorTypes.POINTING_HAND);
             }
@@ -158,19 +177,11 @@ public final class PresetColorGrid {
             presetHover[i] = GlassRenderer.approach(presetHover[i], hovered ? 1.0f : 0.0f, dtSeconds, 0.04f);
             presetPress[i] = GlassRenderer.approach(presetPress[i], pressedPresetIndex == i ? 1.0f : 0.0f, dtSeconds, 0.03f);
 
-            boolean selected = preset.hexLower().equalsIgnoreCase(activeHexLower);
-            glass.drawSwatch(graphics, cell, presetRadius, preset.rgb(), presetHover[i], presetPress[i], selected);
+            boolean selected = preset.hexLower().equals(activeHexLower);
+            glass.drawSwatch(graphics, x0, y0, cw, ch, presetRadius, preset.rgb(), presetHover[i], presetPress[i], selected);
 
             if (hovered) {
-                String code = ColorUtils.formatColorCode(preset.hexLower(), uppercaseHex);
-                Component name = Component.translatable(preset.translationKey());
-                Component styledCode = Component.literal(code).withStyle(Style.EMPTY.withColor(readableTooltipRgb(preset.rgb())));
-                graphics.setTooltipForNextFrame(
-                        font,
-                        Component.translatable("signpalette.tooltip.preset_color", name, styledCode),
-                        mouseX,
-                        mouseY
-                );
+                graphics.setTooltipForNextFrame(font, getOrBuildPresetTooltip(preset, uppercaseHex), mouseX, mouseY);
             }
         }
 
@@ -178,22 +189,23 @@ public final class PresetColorGrid {
             return;
         }
 
-        // 8-slot recent colors row
+        // 8-slot recent colors row (primitive coordinates + cached parsed RGBs)
         PaletteLayout.Rect recentRect = layout.recentRow();
-        int recentRadius = Math.min(GlassRenderer.RADIUS_RECENT, Math.max(2, recentRect.height() / 3));
-        for (int i = 0; i < SignPaletteConfig.MAX_RECENT_COLORS; i++) {
-            PaletteLayout.Rect slot = computeGridCell(
-                    recentRect,
-                    SignPaletteConfig.MAX_RECENT_COLORS,
-                    1,
-                    layout.recentGap(),
-                    i,
-                    0
-            );
-            if (i < recentColors.size()) {
+        int cols = SignPaletteConfig.MAX_RECENT_COLORS;
+        int recentGap = layout.recentGap();
+        int recentUsableW = Math.max(cols, recentRect.width() - recentGap * (cols - 1));
+        int ry = recentRect.y();
+        int rh = Math.max(1, recentRect.height());
+        int recentRadius = GlassRenderer.RADIUS_RECENT;
+        int recentSize = recentColors.size();
+
+        for (int i = 0; i < cols; i++) {
+            int x0 = recentRect.x() + (recentUsableW * i) / cols + i * recentGap;
+            int cw = Math.max(1, recentRect.x() + (recentUsableW * (i + 1)) / cols + i * recentGap - x0);
+            if (i < recentSize) {
                 String hex = recentColors.get(i);
-                int rgb = ColorUtils.hexToRgb(hex);
-                boolean hovered = slot.contains(mouseX, mouseY);
+                int rgb = resolveRecentRgb(i, hex);
+                boolean hovered = mouseX >= x0 && mouseX < x0 + cw && mouseY >= ry && mouseY < ry + rh;
                 if (hovered) {
                     graphics.requestCursor(CursorTypes.POINTING_HAND);
                 }
@@ -201,24 +213,62 @@ public final class PresetColorGrid {
                 recentHover[i] = GlassRenderer.approach(recentHover[i], hovered ? 1.0f : 0.0f, dtSeconds, 0.04f);
                 recentPress[i] = GlassRenderer.approach(recentPress[i], pressedRecentIndex == i ? 1.0f : 0.0f, dtSeconds, 0.03f);
 
-                boolean selected = hex.equalsIgnoreCase(activeHexLower);
-                glass.drawSwatch(graphics, slot, recentRadius, rgb, recentHover[i], recentPress[i], selected);
+                boolean selected = hex.equals(activeHexLower);
+                glass.drawSwatch(graphics, x0, ry, cw, rh, recentRadius, rgb, recentHover[i], recentPress[i], selected);
 
                 if (hovered) {
-                    String code = ColorUtils.formatColorCode(hex, uppercaseHex);
-                    Component label = findPresetName(hex);
-                    Component styledCode = Component.literal(code).withStyle(Style.EMPTY.withColor(readableTooltipRgb(rgb)));
-                    Component tooltip = label != null
-                            ? Component.translatable("signpalette.tooltip.recent_named_color", label, styledCode)
-                            : Component.translatable("signpalette.tooltip.recent_color", styledCode);
-                    graphics.setTooltipForNextFrame(font, tooltip, mouseX, mouseY);
+                    graphics.setTooltipForNextFrame(font, getOrBuildRecentTooltip(hex, rgb, uppercaseHex), mouseX, mouseY);
                 }
             } else {
                 recentHover[i] = 0.0f;
                 recentPress[i] = 0.0f;
-                glass.drawRoundedCard(graphics, slot, recentRadius, 0x0BFFFFFF, 0x16FFFFFF);
+                cachedRecentHex[i] = null;
+                glass.drawRoundedCard(graphics, x0, ry, cw, rh, recentRadius, 0x0BFFFFFF, 0x16FFFFFF);
             }
         }
+    }
+
+    private int resolveRecentRgb(int slot, String hex) {
+        String prev = cachedRecentHex[slot];
+        if (prev == hex || (prev != null && prev.equals(hex))) {
+            cachedRecentHex[slot] = hex;
+            return cachedRecentRgb[slot];
+        }
+        int parsed = hex.length() == 6 && ColorUtils.isValidHex6(hex)
+                ? ColorUtils.parseHex6At(hex, 0)
+                : ColorUtils.hexToRgb(hex);
+        cachedRecentHex[slot] = hex;
+        cachedRecentRgb[slot] = parsed;
+        return parsed;
+    }
+
+    private Component getOrBuildPresetTooltip(PresetColor preset, boolean uppercaseHex) {
+        if (cachedTip != null && cachedTipIsPreset && cachedTipUpper == uppercaseHex && preset.hexLower().equals(cachedTipHex)) {
+            return cachedTip;
+        }
+        String code = "&#" + ColorUtils.rgbToHex(preset.rgb(), uppercaseHex);
+        Component styledCode = Component.literal(code).withStyle(Style.EMPTY.withColor(readableTooltipRgb(preset.rgb())));
+        cachedTip = Component.translatable("signpalette.tooltip.preset_color", preset.displayName(), styledCode);
+        cachedTipIsPreset = true;
+        cachedTipHex = preset.hexLower();
+        cachedTipUpper = uppercaseHex;
+        return cachedTip;
+    }
+
+    private Component getOrBuildRecentTooltip(String hex, int rgb, boolean uppercaseHex) {
+        if (cachedTip != null && !cachedTipIsPreset && cachedTipUpper == uppercaseHex && hex.equals(cachedTipHex)) {
+            return cachedTip;
+        }
+        String code = "&#" + ColorUtils.rgbToHex(rgb, uppercaseHex);
+        Component label = findPresetName(hex);
+        Component styledCode = Component.literal(code).withStyle(Style.EMPTY.withColor(readableTooltipRgb(rgb)));
+        cachedTip = label != null
+                ? Component.translatable("signpalette.tooltip.recent_named_color", label, styledCode)
+                : Component.translatable("signpalette.tooltip.recent_color", styledCode);
+        cachedTipIsPreset = false;
+        cachedTipHex = hex;
+        cachedTipUpper = uppercaseHex;
+        return cachedTip;
     }
 
     /**
@@ -233,36 +283,17 @@ public final class PresetColorGrid {
 
     private static Component findPresetName(String hexLower) {
         if ("eeaa6b".equalsIgnoreCase(hexLower)) {
-            return Component.translatable("signpalette.color.warm_apricot");
+            return NAME_WARM_APRICOT;
         }
         if ("4ecdc4".equalsIgnoreCase(hexLower)) {
-            return Component.translatable("signpalette.color.mint_cyan");
+            return NAME_MINT_CYAN;
         }
-        for (PresetColor preset : PRESETS) {
+        for (int i = 0; i < PRESETS.size(); i++) {
+            PresetColor preset = PRESETS.get(i);
             if (preset.hexLower().equalsIgnoreCase(hexLower)) {
-                return Component.translatable(preset.translationKey());
+                return preset.displayName();
             }
         }
         return null;
-    }
-
-    private static PaletteLayout.Rect computeGridCell(
-            PaletteLayout.Rect bounds,
-            int cols,
-            int rows,
-            int gap,
-            int col,
-            int row
-    ) {
-        int totalGapX = gap * (cols - 1);
-        int totalGapY = gap * (rows - 1);
-        int usableW = Math.max(cols, bounds.width() - totalGapX);
-        int usableH = Math.max(rows, bounds.height() - totalGapY);
-
-        int x0 = bounds.x() + (usableW * col) / cols + col * gap;
-        int x1 = bounds.x() + (usableW * (col + 1)) / cols + col * gap;
-        int y0 = bounds.y() + (usableH * row) / rows + row * gap;
-        int y1 = bounds.y() + (usableH * (row + 1)) / rows + row * gap;
-        return new PaletteLayout.Rect(x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0));
     }
 }

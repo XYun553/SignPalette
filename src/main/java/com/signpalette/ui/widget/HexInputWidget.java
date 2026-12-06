@@ -27,7 +27,13 @@ public final class HexInputWidget {
     private static final String PREFIX = "&#";
     private static final int MAX_HEX_CHARS = 6;
 
+    private static final Component BTN_INSERT = Component.translatable("signpalette.button.insert");
+    private static final Component BTN_APPLY_GRADIENT = Component.translatable("signpalette.button.apply_gradient");
+    private static final Component TIP_HEX_INPUT = Component.translatable("signpalette.tooltip.hex_input");
+    private static final Component TIP_APPLY_GRADIENT = Component.translatable("signpalette.tooltip.apply_gradient");
+
     private String syncedHex = "eeaa6b";
+    private String syncedHexUpper = "EEAA6B";
     private String buffer = "eeaa6b";
     private int cursorPos = 6;
     private int selectionAnchor = 6;
@@ -41,6 +47,16 @@ public final class HexInputWidget {
     private float actionHoverAnim;
     private float actionPressAnim;
     private boolean actionPressed;
+
+    // Hover tooltip caches
+    private int cachedPreviewTipRgb = -1;
+    private boolean cachedPreviewTipGradient;
+    private boolean cachedPreviewTipUpper;
+    private Component cachedPreviewTip;
+
+    private int cachedInsertTipRgb = -1;
+    private boolean cachedInsertTipUpper;
+    private Component cachedInsertTip;
 
     public boolean isFocused() {
         return focused;
@@ -60,10 +76,10 @@ public final class HexInputWidget {
         if (!focus) {
             Optional<String> valid = ColorUtils.normalizeHex(buffer, uppercaseHex);
             if (valid.isPresent()) {
-                this.syncedHex = valid.get().toLowerCase(Locale.ROOT);
+                setSyncedHexLower(valid.get().toLowerCase(Locale.ROOT));
                 this.buffer = valid.get();
             } else {
-                this.buffer = formatCase(syncedHex, uppercaseHex);
+                this.buffer = uppercaseHex ? syncedHexUpper : syncedHex;
             }
             this.cursorPos = buffer.length();
             this.selectionAnchor = cursorPos;
@@ -74,8 +90,8 @@ public final class HexInputWidget {
      * Synchronizes displayed text from the color picker when the user picks/drags a color externally.
      */
     public void syncFromRgb(int rgb, boolean uppercaseHex) {
-        this.syncedHex = ColorUtils.rgbToHex(rgb, false);
-        this.buffer = formatCase(syncedHex, uppercaseHex);
+        setSyncedHexLower(ColorUtils.rgbToHex(rgb, false));
+        this.buffer = uppercaseHex ? syncedHexUpper : syncedHex;
         this.cursorPos = buffer.length();
         this.selectionAnchor = cursorPos;
     }
@@ -148,14 +164,14 @@ public final class HexInputWidget {
         this.blinkStartMillis = Util.getMillis();
 
         if (event.isEscape()) {
-            this.buffer = formatCase(syncedHex, uppercaseHex);
+            this.buffer = uppercaseHex ? syncedHexUpper : syncedHex;
             setFocused(false, uppercaseHex);
             return true;
         }
         if (event.isConfirmation()) {
             Optional<String> valid = ColorUtils.normalizeHex(buffer, uppercaseHex);
             if (valid.isPresent()) {
-                this.syncedHex = valid.get().toLowerCase(Locale.ROOT);
+                setSyncedHexLower(valid.get().toLowerCase(Locale.ROOT));
                 this.buffer = valid.get();
                 onValidRgbEdited.accept(ColorUtils.hexToRgb(syncedHex));
                 setFocused(false, uppercaseHex);
@@ -321,13 +337,7 @@ public final class HexInputWidget {
         if (!previewRect.isEmpty()) {
             glass.drawSwatch(graphics, previewRect, GlassRenderer.RADIUS_SWATCH, currentRgb, previewHoverAnim, 0.0f, false);
             if (previewHovered) {
-                String code = PREFIX + ColorUtils.rgbToHex(currentRgb, uppercaseHex);
-                Component styled = Component.literal(code).withStyle(Style.EMPTY.withColor(PresetColorGrid.readableTooltipRgb(currentRgb)));
-                Component tip = Component.translatable(
-                        gradientMode ? "signpalette.tooltip.current_gradient_slot" : "signpalette.tooltip.current_color",
-                        styled
-                );
-                graphics.setTooltipForNextFrame(font, tip, mouseX, mouseY);
+                graphics.setTooltipForNextFrame(font, getOrBuildPreviewTooltip(currentRgb, gradientMode, uppercaseHex), mouseX, mouseY);
             }
         }
 
@@ -356,7 +366,7 @@ public final class HexInputWidget {
             graphics.fill(x0, textY - 1, x1, textY + font.lineHeight, 0x4CFFFFFF);
         }
 
-        String displayHex = focused ? buffer : formatCase(syncedHex, uppercaseHex);
+        String displayHex = focused ? buffer : (uppercaseHex ? syncedHexUpper : syncedHex);
         graphics.text(font, displayHex, hexX, textY, 0xF2FFFFFF, false);
 
         if (focused && ((Util.getMillis() - blinkStartMillis) / 500L) % 2L == 0L) {
@@ -366,7 +376,7 @@ public final class HexInputWidget {
         graphics.disableScissor();
 
         if (inputHovered && !focused) {
-            graphics.setTooltipForNextFrame(font, Component.translatable("signpalette.tooltip.hex_input"), mouseX, mouseY);
+            graphics.setTooltipForNextFrame(font, TIP_HEX_INPUT, mouseX, mouseY);
         }
 
         // 3. Primary pure-Chinese action button ("插入" in solid mode / "应用渐变" in gradient mode)
@@ -382,18 +392,14 @@ public final class HexInputWidget {
                 0.28f + actionHoverAnim * 0.14f
         );
 
-        Component actionLabel = Component.translatable(
-                gradientMode ? "signpalette.button.apply_gradient" : "signpalette.button.insert"
-        );
+        Component actionLabel = gradientMode ? BTN_APPLY_GRADIENT : BTN_INSERT;
         int labelY = actionRect.y() + (actionRect.height() - font.lineHeight) / 2 + 1;
         graphics.enableScissor(actionRect.x() + 1, actionRect.y() + 1, Math.max(actionRect.x() + 1, actionRect.right() - 1), actionRect.bottom() - 1);
         graphics.centeredText(font, actionLabel, actionRect.centerX(), labelY, 0xF7FFFFFF);
         graphics.disableScissor();
 
         if (actionHovered) {
-            Component tip = gradientMode
-                    ? Component.translatable("signpalette.tooltip.apply_gradient")
-                    : Component.translatable("signpalette.tooltip.insert_color", PREFIX + ColorUtils.rgbToHex(currentRgb, uppercaseHex));
+            Component tip = gradientMode ? TIP_APPLY_GRADIENT : getOrBuildInsertTooltip(currentRgb, uppercaseHex);
             graphics.setTooltipForNextFrame(font, tip, mouseX, mouseY);
         }
     }
@@ -455,9 +461,47 @@ public final class HexInputWidget {
     private void notifyIfValid(Consumer<Integer> onValidRgbEdited) {
         Optional<String> valid = ColorUtils.normalizeHex(buffer, false);
         if (valid.isPresent()) {
-            this.syncedHex = valid.get();
+            setSyncedHexLower(valid.get());
             onValidRgbEdited.accept(ColorUtils.hexToRgb(syncedHex));
         }
+    }
+
+    private void setSyncedHexLower(String lower) {
+        if (!lower.equals(this.syncedHex)) {
+            this.syncedHex = lower;
+            this.syncedHexUpper = lower.toUpperCase(Locale.ROOT);
+        }
+    }
+
+    private Component getOrBuildPreviewTooltip(int rgb, boolean gradientMode, boolean uppercaseHex) {
+        int masked = rgb & 0x00FFFFFF;
+        if (cachedPreviewTip != null
+                && cachedPreviewTipRgb == masked
+                && cachedPreviewTipGradient == gradientMode
+                && cachedPreviewTipUpper == uppercaseHex) {
+            return cachedPreviewTip;
+        }
+        String code = PREFIX + ColorUtils.rgbToHex(masked, uppercaseHex);
+        Component styled = Component.literal(code).withStyle(Style.EMPTY.withColor(PresetColorGrid.readableTooltipRgb(masked)));
+        cachedPreviewTip = Component.translatable(
+                gradientMode ? "signpalette.tooltip.current_gradient_slot" : "signpalette.tooltip.current_color",
+                styled
+        );
+        cachedPreviewTipRgb = masked;
+        cachedPreviewTipGradient = gradientMode;
+        cachedPreviewTipUpper = uppercaseHex;
+        return cachedPreviewTip;
+    }
+
+    private Component getOrBuildInsertTooltip(int rgb, boolean uppercaseHex) {
+        int masked = rgb & 0x00FFFFFF;
+        if (cachedInsertTip != null && cachedInsertTipRgb == masked && cachedInsertTipUpper == uppercaseHex) {
+            return cachedInsertTip;
+        }
+        cachedInsertTip = Component.translatable("signpalette.tooltip.insert_color", PREFIX + ColorUtils.rgbToHex(masked, uppercaseHex));
+        cachedInsertTipRgb = masked;
+        cachedInsertTipUpper = uppercaseHex;
+        return cachedInsertTip;
     }
 
     private static String formatCase(String hex, boolean uppercase) {

@@ -29,6 +29,7 @@ import org.spongepowered.asm.mixin.injection.ModifyArg;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
+import java.util.List;
 import java.util.function.Predicate;
 
 /**
@@ -66,6 +67,9 @@ public abstract class AbstractSignEditScreenMixin extends Screen implements Sign
 
     @Unique
     private boolean signpalette$validatorWrapped;
+
+    @Unique
+    private PaletteLayout.Rect signpalette$cachedBottomBounds;
 
     protected AbstractSignEditScreenMixin(Component title) {
         super(title);
@@ -144,6 +148,7 @@ public abstract class AbstractSignEditScreenMixin extends Screen implements Sign
             this.signpalette$controller.close();
             this.signpalette$controller = null;
         }
+        this.signpalette$cachedBottomBounds = null;
     }
 
     @Override
@@ -235,7 +240,9 @@ public abstract class AbstractSignEditScreenMixin extends Screen implements Sign
         int maxRight = Integer.MIN_VALUE;
         int maxBottom = Integer.MIN_VALUE;
 
-        for (GuiEventListener child : this.children()) {
+        List<? extends GuiEventListener> children = this.children();
+        for (int i = 0, n = children.size(); i < n; i++) {
+            GuiEventListener child = children.get(i);
             if (child instanceof AbstractWidget widget
                     && widget.visible
                     && widget.getWidth() > 0
@@ -249,10 +256,28 @@ public abstract class AbstractSignEditScreenMixin extends Screen implements Sign
                 maxBottom = Math.max(maxBottom, widget.getBottom());
             }
         }
+        int bx;
+        int by;
+        int bw;
+        int bh;
         if (minY == Integer.MAX_VALUE) {
-            return PaletteLayout.defaultBottomButtonsBounds(this.width, this.height);
+            bx = centerX - PaletteLayout.CENTER_BUTTON_HALF_WIDTH;
+            by = this.height / 4 + 144;
+            bw = PaletteLayout.CENTER_BUTTON_HALF_WIDTH * 2;
+            bh = 20;
+        } else {
+            bx = minX;
+            by = minY;
+            bw = maxRight - minX;
+            bh = maxBottom - minY;
         }
-        return new PaletteLayout.Rect(minX, minY, maxRight - minX, maxBottom - minY);
+        PaletteLayout.Rect cached = this.signpalette$cachedBottomBounds;
+        if (cached != null && cached.x() == bx && cached.y() == by && cached.width() == bw && cached.height() == bh) {
+            return cached;
+        }
+        PaletteLayout.Rect updated = new PaletteLayout.Rect(bx, by, bw, bh);
+        this.signpalette$cachedBottomBounds = updated;
+        return updated;
     }
 
     @Unique
