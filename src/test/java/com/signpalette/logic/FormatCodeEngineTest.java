@@ -196,4 +196,164 @@ class FormatCodeEngineTest {
                 FormatCodeEngine.prepareAllLinesForCopy(new String[]{"1", "2", "3", "4"})
         );
     }
+
+    @Test
+    void centerLinesVerticallyCentersOneTwoThreeAndFourLineBlocks() {
+        // 1 line on row 0 -> shifts down to row 1, active line and cursor follow
+        FormatCodeEngine.MultiLineEditResult oneFromTop = FormatCodeEngine.centerLinesVertically(
+                new String[]{"&#26de81&l商店", "", "", ""}, 0, 11
+        );
+        assertFalse(oneFromTop.allEmpty());
+        assertTrue(oneFromTop.changed());
+        assertArrayEquals(new String[]{"", "&#26de81&l商店", "", ""}, oneFromTop.lines());
+        assertEquals(1, oneFromTop.activeLine());
+        assertEquals(11, oneFromTop.activeCursorPos());
+
+        // 1 line on row 3 -> shifts up to row 1
+        FormatCodeEngine.MultiLineEditResult oneFromBottom = FormatCodeEngine.centerLinesVertically(
+                new String[]{"", "", "", "底行文字"}, 3, 2
+        );
+        assertTrue(oneFromBottom.changed());
+        assertArrayEquals(new String[]{"", "底行文字", "", ""}, oneFromBottom.lines());
+        assertEquals(1, oneFromBottom.activeLine());
+        assertEquals(2, oneFromBottom.activeCursorPos());
+
+        // 2 lines on rows 0..1 -> exact symmetric center on rows 1..2
+        FormatCodeEngine.MultiLineEditResult twoFromTop = FormatCodeEngine.centerLinesVertically(
+                new String[]{"&#eeaa6b标题", "&l二楼", "", ""}, 1, 4
+        );
+        assertTrue(twoFromTop.changed());
+        assertArrayEquals(new String[]{"", "&#eeaa6b标题", "&l二楼", ""}, twoFromTop.lines());
+        assertEquals(2, twoFromTop.activeLine());
+        assertEquals(4, twoFromTop.activeCursorPos());
+
+        // 2 lines on rows 2..3 -> shifts up to rows 1..2
+        FormatCodeEngine.MultiLineEditResult twoFromBottom = FormatCodeEngine.centerLinesVertically(
+                new String[]{"", "", "第一行", "第二行"}, 2, 3
+        );
+        assertTrue(twoFromBottom.changed());
+        assertArrayEquals(new String[]{"", "第一行", "第二行", ""}, twoFromBottom.lines());
+        assertEquals(1, twoFromBottom.activeLine());
+        assertEquals(3, twoFromBottom.activeCursorPos());
+
+        // 3 lines at bottom (rows 1..3) -> shifts up to rows 0..2, preserving internal blank line
+        FormatCodeEngine.MultiLineEditResult threeWithGap = FormatCodeEngine.centerLinesVertically(
+                new String[]{"", "标题", "", "价格"}, 3, 2
+        );
+        assertTrue(threeWithGap.changed());
+        assertArrayEquals(new String[]{"标题", "", "价格", ""}, threeWithGap.lines());
+        assertEquals(2, threeWithGap.activeLine());
+        assertEquals(2, threeWithGap.activeCursorPos());
+
+        // All 4 lines filled -> already centered (changed == false)
+        FormatCodeEngine.MultiLineEditResult full = FormatCodeEngine.centerLinesVertically(
+                new String[]{"1", "2", "3", "4"}, 2, 1
+        );
+        assertFalse(full.allEmpty());
+        assertFalse(full.changed());
+        assertEquals(2, full.activeLine());
+    }
+
+    @Test
+    void centerLinesVerticallyHandlesEmptyBlankOuterLinesAndAlreadyCentered() {
+        // All empty or whitespace-only -> allEmpty == true, changed == false
+        FormatCodeEngine.MultiLineEditResult allBlank = FormatCodeEngine.centerLinesVertically(
+                new String[]{"", "   ", "\t", ""}, 1, 0
+        );
+        assertTrue(allBlank.allEmpty());
+        assertFalse(allBlank.changed());
+
+        // Already centered 2-line block -> changed == false
+        FormatCodeEngine.MultiLineEditResult alreadyCentered = FormatCodeEngine.centerLinesVertically(
+                new String[]{"", "&#eeaa6b欢迎", "&l二楼商店", ""}, 2, 6
+        );
+        assertFalse(alreadyCentered.allEmpty());
+        assertFalse(alreadyCentered.changed());
+        assertEquals(2, alreadyCentered.activeLine());
+        assertEquals(6, alreadyCentered.activeCursorPos());
+
+        // Stray whitespace-only outer lines are cleaned while centered lines stay intact
+        FormatCodeEngine.MultiLineEditResult strayOuterSpaces = FormatCodeEngine.centerLinesVertically(
+                new String[]{"  ", "标题", "副标题", "   "}, 1, 2
+        );
+        assertFalse(strayOuterSpaces.allEmpty());
+        assertTrue(strayOuterSpaces.changed());
+        assertArrayEquals(new String[]{"", "标题", "副标题", ""}, strayOuterSpaces.lines());
+        assertEquals(1, strayOuterSpaces.activeLine());
+        assertEquals(2, strayOuterSpaces.activeCursorPos());
+    }
+
+    @Test
+    void extractTrailingFormatFollowsMinecraftColorStyleAndResetRules() {
+        assertEquals("", FormatCodeEngine.extractTrailingFormat(null, false));
+        assertEquals("", FormatCodeEngine.extractTrailingFormat("", false));
+        assertEquals("", FormatCodeEngine.extractTrailingFormat("普通文字 A & B", false));
+
+        // Hex color + stacked styles in deterministic order
+        assertEquals("&#26de81", FormatCodeEngine.extractTrailingFormat("&#26de81绿色文字", false));
+        assertEquals("&#26DE81&l&o", FormatCodeEngine.extractTrailingFormat("&#26de81&o&l粗斜体", true));
+
+        // Subsequent color resets earlier styles per Minecraft rules
+        assertEquals("&#54a0ff", FormatCodeEngine.extractTrailingFormat("&#26de81&l前段&#54a0ff后段", false));
+        assertEquals("&#54a0ff&n", FormatCodeEngine.extractTrailingFormat("&#26de81&l前段&#54a0ff&n后段", false));
+
+        // Reset clears both color and style; subsequent style applies cleanly
+        assertEquals("", FormatCodeEngine.extractTrailingFormat("&#26de81&l标题&r正文", false));
+        assertEquals("&l", FormatCodeEngine.extractTrailingFormat("&#26de81&l标题&r&l新段", false));
+
+        // Legacy color codes and style-only lines
+        assertEquals("&a&l", FormatCodeEngine.extractTrailingFormat("&A&L绿色加粗", false));
+        assertEquals("&o&n", FormatCodeEngine.extractTrailingFormat("&n&o斜体下划线", false));
+
+        // Extract preview RGB for color indicator dot
+        assertEquals(0x26DE81, FormatCodeEngine.extractFormatColorRgb("&#26de81&l"));
+        assertEquals(0x55FF55, FormatCodeEngine.extractFormatColorRgb("&a&l"));
+        assertEquals(-1, FormatCodeEngine.extractFormatColorRgb("&l&o"));
+        assertEquals(-1, FormatCodeEngine.extractFormatColorRgb(""));
+    }
+
+    @Test
+    void findNearestSignFormatScansCurrentThenUpwardThenDownward() {
+        String[] sign = {"&#26de81&l标题", "", "&#ff6b6b底行", ""};
+        // On empty line 1 -> picks line 0 above first
+        assertEquals("&#26de81&l", FormatCodeEngine.findNearestSignFormat(sign, 1, false));
+        // On non-empty line 2 -> picks line 2 itself
+        assertEquals("&#ff6b6b", FormatCodeEngine.findNearestSignFormat(sign, 2, false));
+        // On empty line 3 -> picks line 2 above
+        assertEquals("&#ff6b6b", FormatCodeEngine.findNearestSignFormat(sign, 3, false));
+
+        // When only a lower line has formatting, falls back to scanning downward
+        String[] bottomOnly = {"", "", "&b青色", ""};
+        assertEquals("&b", FormatCodeEngine.findNearestSignFormat(bottomOnly, 0, false));
+
+        // Brand-new empty sign returns empty
+        assertEquals("", FormatCodeEngine.findNearestSignFormat(new String[]{"", "", "", ""}, 0, false));
+    }
+
+    @Test
+    void resolveAutoPrefixAppliesOnlyOnEmptyLineAndAvoidsDoubleCodes() {
+        // Enabled + remembered format + empty line + normal char -> auto-prepends
+        assertEquals("&#26de81&l", FormatCodeEngine.resolveAutoPrefixForEmptyLine("", true, "&#26de81&l", '你'));
+        assertEquals("&#26de81", FormatCodeEngine.resolveAutoPrefixForEmptyLine("", true, "&#26de81", 'A'));
+
+        // Disabled or empty remembered format -> no prefix
+        assertEquals("", FormatCodeEngine.resolveAutoPrefixForEmptyLine("", false, "&#26de81", 'A'));
+        assertEquals("", FormatCodeEngine.resolveAutoPrefixForEmptyLine("", true, "", 'A'));
+
+        // Non-empty line -> never double-inserts
+        assertEquals("", FormatCodeEngine.resolveAutoPrefixForEmptyLine("&#26de81a", true, "&#26de81", 'b'));
+        assertEquals("", FormatCodeEngine.resolveAutoPrefixForEmptyLine("plain", true, "&#26de81", 'b'));
+
+        // Typing '&' manually or control char -> skips auto-prefix
+        assertEquals("", FormatCodeEngine.resolveAutoPrefixForEmptyLine("", true, "&#26de81", '&'));
+        assertEquals("", FormatCodeEngine.resolveAutoPrefixForEmptyLine("", true, "&#26de81", '\n'));
+
+        // Paste onto empty line: prepends for plain text, skips when clipboard already starts with color/reset
+        assertEquals("&#26de81&l", FormatCodeEngine.resolveAutoPrefixForPaste("", true, "&#26de81&l", "第二行"));
+        assertEquals("", FormatCodeEngine.resolveAutoPrefixForPaste("", true, "&#26de81&l", "&#ff0000红字"));
+        assertEquals("", FormatCodeEngine.resolveAutoPrefixForPaste("", true, "&#26de81&l", "&c红字"));
+        assertEquals("", FormatCodeEngine.resolveAutoPrefixForPaste("", true, "&#26de81&l", "&r重置"));
+        assertEquals("", FormatCodeEngine.resolveAutoPrefixForPaste("已有文字", true, "&#26de81&l", "粘贴"));
+        assertEquals("", FormatCodeEngine.resolveAutoPrefixForPaste("", false, "&#26de81&l", "第二行"));
+    }
 }

@@ -331,12 +331,28 @@ class PaletteLayoutTest {
         }
 
         assertTrue(layout.copyAllButton().right() <= right.right(), ctx);
-        assertTrue(layout.collapseButton().right() <= right.right(), ctx);
+        // Dual-panel mode places compact × collapse button in the top-right of the right panel (above style buttons)
+        assertFalse(layout.collapseButton().isEmpty(), ctx);
+        assertTrue(layout.collapseButton().x() >= right.x() && layout.collapseButton().right() <= right.right(), ctx);
+        assertTrue(layout.collapseButton().y() >= layout.rightViewport().y(), ctx);
+        assertTrue(layout.collapseButton().bottom() < layout.styleButtons()[0].y(), ctx);
+        // Quick actions row 1: 文字居中 | 清除格式; row 2: full-width 格式记忆 glass toggle
+        assertFalse(layout.centerTextButton().isEmpty(), ctx);
+        assertFalse(layout.clearLineButton().isEmpty(), ctx);
+        assertFalse(layout.formatMemoryButton().isEmpty(), ctx);
+        assertFalse(layout.centerTextButton().intersects(layout.clearLineButton()), ctx);
+        assertFalse(layout.centerTextButton().intersects(layout.formatMemoryButton()), ctx);
+        assertFalse(layout.clearLineButton().intersects(layout.formatMemoryButton()), ctx);
+        assertEquals(layout.centerTextButton().x(), layout.formatMemoryButton().x(), ctx);
+        assertEquals(layout.clearLineButton().right(), layout.formatMemoryButton().right(), ctx);
+        assertTrue(layout.formatMemoryButton().y() > layout.centerTextButton().bottom(), ctx);
+        assertTrue(layout.centerTextButton().x() >= right.x(), ctx);
+        assertTrue(layout.clearLineButton().right() <= right.right(), ctx);
         if (layout.rightMaxScroll() == 0) {
-            assertTrue(layout.collapseButton().bottom() <= right.bottom(), ctx);
+            assertTrue(layout.formatMemoryButton().bottom() <= right.bottom(), ctx);
         } else {
             PaletteLayout scrolled = layout.withRightScroll(layout.rightMaxScroll());
-            assertEquals(layout.rightViewport().bottom(), scrolled.collapseButton().bottom(), ctx);
+            assertEquals(layout.rightViewport().bottom(), scrolled.formatMemoryButton().bottom(), ctx);
         }
     }
 
@@ -378,8 +394,17 @@ class PaletteLayoutTest {
         assertTrue(leftBottom <= layout.leftViewport().bottom(), ctx);
 
         assertTrue(layout.copyAllButton().right() <= panel.right(), ctx);
-        assertTrue(layout.collapseButton().right() <= panel.right(), ctx);
+        // Unified mode reuses sticky unifiedCollapseButton and omits duplicate collapse icon inside the body
+        assertTrue(layout.collapseButton().isEmpty(), ctx);
+        assertFalse(layout.centerTextButton().isEmpty(), ctx);
+        assertFalse(layout.clearLineButton().isEmpty(), ctx);
+        assertFalse(layout.formatMemoryButton().isEmpty(), ctx);
+        assertFalse(layout.centerTextButton().intersects(layout.clearLineButton()), ctx);
+        assertFalse(layout.centerTextButton().intersects(layout.formatMemoryButton()), ctx);
+        assertEquals(layout.centerTextButton().x(), layout.formatMemoryButton().x(), ctx);
+        assertEquals(layout.clearLineButton().right(), layout.formatMemoryButton().right(), ctx);
+        assertTrue(layout.clearLineButton().right() <= panel.right(), ctx);
         PaletteLayout scrolledRight = layout.withRightScroll(layout.rightMaxScroll());
-        assertTrue(scrolledRight.collapseButton().bottom() <= layout.rightViewport().bottom(), ctx);
+        assertTrue(scrolledRight.formatMemoryButton().bottom() <= layout.rightViewport().bottom(), ctx);
     }
 }

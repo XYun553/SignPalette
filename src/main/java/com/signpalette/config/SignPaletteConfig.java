@@ -60,6 +60,7 @@ public final class SignPaletteConfig {
     private boolean smartStyleOrder = true;
     private boolean ignoreFormatCodesInLineWidth = true;
     private boolean panelCollapsed = false;
+    private boolean rememberFormat = false;
     private String gradientStartColor = GradientEngine.DEFAULT_START_HEX;
     private String gradientEndColor = GradientEngine.DEFAULT_END_HEX;
     private List<String> recentColors = new ArrayList<>(DEFAULT_RECENT_COLORS);
@@ -121,6 +122,9 @@ public final class SignPaletteConfig {
             }
             if (raw.panelCollapsed != null) {
                 config.panelCollapsed = raw.panelCollapsed;
+            }
+            if (raw.rememberFormat != null) {
+                config.rememberFormat = raw.rememberFormat;
             }
             if (raw.gradientStartColor != null) {
                 ColorUtils.normalizeHex(raw.gradientStartColor, false)
@@ -285,6 +289,7 @@ public final class SignPaletteConfig {
         raw.smartStyleOrder = this.smartStyleOrder;
         raw.ignoreFormatCodesInLineWidth = this.ignoreFormatCodesInLineWidth;
         raw.panelCollapsed = this.panelCollapsed;
+        raw.rememberFormat = this.rememberFormat;
         raw.gradientStartColor = this.gradientStartColor;
         raw.gradientEndColor = this.gradientEndColor;
         raw.recentColors = new ArrayList<>(this.recentColors);
@@ -407,6 +412,17 @@ public final class SignPaletteConfig {
         }
     }
 
+    public boolean isRememberFormat() {
+        return rememberFormat;
+    }
+
+    public synchronized void setRememberFormat(boolean rememberFormat) {
+        if (this.rememberFormat != rememberFormat) {
+            this.rememberFormat = rememberFormat;
+            this.dirty = true;
+        }
+    }
+
     public String getGradientStartColor() {
         return gradientStartColor;
     }
@@ -461,6 +477,7 @@ public final class SignPaletteConfig {
         Boolean smartStyleOrder;
         Boolean ignoreFormatCodesInLineWidth;
         Boolean panelCollapsed;
+        Boolean rememberFormat;
         String gradientStartColor;
         String gradientEndColor;
         List<String> recentColors;

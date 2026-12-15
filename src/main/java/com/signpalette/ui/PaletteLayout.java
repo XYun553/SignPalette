@@ -193,7 +193,9 @@ public final class PaletteLayout {
     private final Rect copyAllButton;
     private final int divider2Y;
     private final int actionHeaderY;
+    private final Rect centerTextButton;
     private final Rect clearLineButton;
+    private final Rect formatMemoryButton;
     private final Rect collapseButton;
 
     // Floating center / top elements
@@ -257,7 +259,9 @@ public final class PaletteLayout {
             Rect copyAllButton,
             int divider2Y,
             int actionHeaderY,
+            Rect centerTextButton,
             Rect clearLineButton,
+            Rect formatMemoryButton,
             Rect collapseButton,
             Rect previewBar,
             Rect togglePill,
@@ -318,7 +322,9 @@ public final class PaletteLayout {
         this.copyAllButton = copyAllButton;
         this.divider2Y = divider2Y;
         this.actionHeaderY = actionHeaderY;
+        this.centerTextButton = centerTextButton;
         this.clearLineButton = clearLineButton;
+        this.formatMemoryButton = formatMemoryButton;
         this.collapseButton = collapseButton;
         this.previewBar = previewBar;
         this.togglePill = togglePill;
@@ -515,7 +521,7 @@ public final class PaletteLayout {
                 Rect.EMPTY, Rect.EMPTY, 0, 0,
                 0, emptyStyleButtons(),
                 0, 0, Rect.EMPTY, Rect.EMPTY,
-                0, 0, Rect.EMPTY, Rect.EMPTY,
+                0, 0, Rect.EMPTY, Rect.EMPTY, Rect.EMPTY, Rect.EMPTY,
                 preview,
                 togglePill,
                 centerX,
@@ -662,7 +668,7 @@ public final class PaletteLayout {
         LeftBuilt lb = layoutLeftPanel(leftPanel, lm, leftScrolls, gradientMode);
 
         Rect rightPanel = new Rect(rightX, rightY, rightW, rightPanelH);
-        RightBuilt rb = layoutRightPanel(rightPanel, rm, rightScrolls);
+        RightBuilt rb = layoutRightPanel(rightPanel, rm, rightScrolls, compact);
 
         boolean panelsVisible = !userCollapsed;
         Rect previewBar = computePreviewBar(
@@ -724,7 +730,9 @@ public final class PaletteLayout {
                 rb.copyAllButton,
                 rb.divider2Y,
                 rb.actionHeaderY,
+                rb.centerTextButton,
                 rb.clearLineButton,
+                rb.formatMemoryButton,
                 rb.collapseButton,
                 previewBar,
                 togglePill,
@@ -889,7 +897,9 @@ public final class PaletteLayout {
                 rb.copyAllButton,
                 rb.divider2Y,
                 rb.actionHeaderY,
+                rb.centerTextButton,
                 rb.clearLineButton,
+                rb.formatMemoryButton,
                 rb.collapseButton,
                 previewBar,
                 togglePill,
@@ -1260,7 +1270,9 @@ public final class PaletteLayout {
             Rect copyAllButton,
             int divider2Y,
             int actionHeaderY,
+            Rect centerTextButton,
             Rect clearLineButton,
+            Rect formatMemoryButton,
             Rect collapseButton
     ) {
     }
@@ -1282,42 +1294,57 @@ public final class PaletteLayout {
 
         int fixedBody = secHeaderH * 3
                 + secHeaderGap * 3
-                + rowGap * 2
+                + rowGap * 3
                 + dividerSpace * 2;
         int targetBodyH = Math.min(budgetH, referenceLeftH + 8) - pad * 2;
         int idealBtnH = unifiedBody ? 15 : (compact ? 16 : (budgetH >= 228 ? 21 : 18));
         int minBtnH = unifiedBody ? 14 : 15;
-        int maxBtnByBudget = (targetBodyH - fixedBody) / 5;
+        int maxBtnByBudget = (targetBodyH - fixedBody) / 6;
         int btnH = clampInt(Math.min(idealBtnH, maxBtnByBudget), minBtnH, 21);
 
-        int bodyHeight = fixedBody + btnH * 5;
+        int bodyHeight = fixedBody + btnH * 6;
         int totalHeight = pad * 2 + bodyHeight;
         return new RightMetrics(pad, colGap, rowGap, secHeaderH, secHeaderGap, dividerSpace, btnH, bodyHeight, totalHeight);
     }
 
-    private static RightBuilt layoutRightPanel(Rect panel, RightMetrics m, boolean scrollable) {
+    private static RightBuilt layoutRightPanel(Rect panel, RightMetrics m, boolean scrollable, boolean compact) {
         int bodyTop = panel.y() + m.pad;
         int viewportH = Math.max(1, panel.height() - m.pad * 2);
         Rect viewport = new Rect(panel.x() + 1, bodyTop, Math.max(1, panel.width() - 2), viewportH);
         int innerX = panel.x() + m.pad;
         int innerW = Math.max(40, panel.width() - m.pad * 2 - (scrollable ? SCROLLBAR_RESERVE : 0));
-        return populateRightBody(innerX, innerW, bodyTop, viewport, m);
+        return populateRightBody(innerX, innerW, bodyTop, viewport, m, true, compact);
     }
 
     private static RightBuilt layoutUnifiedStyleBody(int panelX, int panelW, int pad, Rect viewport, RightMetrics m, boolean scrollable) {
         int innerX = panelX + pad;
         int innerW = Math.max(40, panelW - pad * 2 - (scrollable ? SCROLLBAR_RESERVE : 0));
-        return populateRightBody(innerX, innerW, viewport.y(), viewport, m);
+        // Unified panel already exposes its sticky top-right × button; omit duplicate close icon inside body
+        return populateRightBody(innerX, innerW, viewport.y(), viewport, m, false, true);
     }
 
-    private static RightBuilt populateRightBody(int innerX, int innerW, int startY, Rect viewport, RightMetrics m) {
+    private static RightBuilt populateRightBody(
+            int innerX,
+            int innerW,
+            int startY,
+            Rect viewport,
+            RightMetrics m,
+            boolean includeHeaderClose,
+            boolean compact
+    ) {
         int colW = (innerW - m.colGap) / 2;
         int col2X = innerX + colW + m.colGap;
         int col2W = innerW - colW - m.colGap;
         int ry = startY;
 
-        // Section 1: 文本样式 (2×2 + 1×2)
+        // Section 1: 文本样式 (2×2 + 1×2) with compact top-right × collapse icon in dual-panel mode
         int styleHeaderY = ry;
+        Rect collapseButton = Rect.EMPTY;
+        if (includeHeaderClose) {
+            int closeW = compact ? 13 : 14;
+            int closeH = compact ? 10 : 11;
+            collapseButton = new Rect(innerX + innerW - closeW, styleHeaderY, closeW, closeH);
+        }
         ry += m.secHeaderH + m.secHeaderGap;
 
         Rect[] styleButtons = new Rect[STYLE_BUTTON_COUNT];
@@ -1340,11 +1367,13 @@ public final class PaletteLayout {
         int divider2Y = ry + m.dividerSpace / 2;
         ry += m.dividerSpace;
 
-        // Section 3: 快捷操作 (1×2)
+        // Section 3: 快捷操作 (Row 1: 文字居中 | 清除格式; Row 2: full-width 格式记忆 glass toggle)
         int actionHeaderY = ry;
         ry += m.secHeaderH + m.secHeaderGap;
-        Rect clearLineButton = new Rect(innerX, ry, colW, m.btnH);
-        Rect collapseButton = new Rect(col2X, ry, col2W, m.btnH);
+        Rect centerTextButton = new Rect(innerX, ry, colW, m.btnH);
+        Rect clearLineButton = new Rect(col2X, ry, col2W, m.btnH);
+        ry += m.btnH + m.rowGap;
+        Rect formatMemoryButton = new Rect(innerX, ry, innerW, m.btnH);
         ry += m.btnH;
 
         int contentHeight = Math.max(0, ry - startY);
@@ -1362,7 +1391,9 @@ public final class PaletteLayout {
                 copyAllButton,
                 divider2Y,
                 actionHeaderY,
+                centerTextButton,
                 clearLineButton,
+                formatMemoryButton,
                 collapseButton
         );
     }
@@ -1471,7 +1502,7 @@ public final class PaletteLayout {
                 recentGap,
                 rightPanel, rightViewport, rightContentHeight, rightMaxScroll,
                 styleHeaderY, styleButtons, divider1Y, copyHeaderY, copyLineButton, copyAllButton,
-                divider2Y, actionHeaderY, clearLineButton, collapseButton,
+                divider2Y, actionHeaderY, centerTextButton, clearLineButton, formatMemoryButton, collapseButton,
                 previewBar, togglePill, toastCenterX, toastBottomY
         );
     }
@@ -1507,7 +1538,9 @@ public final class PaletteLayout {
                 copyAllButton.offsetY(dy),
                 divider2Y + dy,
                 actionHeaderY + dy,
+                centerTextButton.offsetY(dy),
                 clearLineButton.offsetY(dy),
+                formatMemoryButton.offsetY(dy),
                 collapseButton.offsetY(dy),
                 previewBar, togglePill, toastCenterX, toastBottomY
         );
@@ -1761,8 +1794,16 @@ public final class PaletteLayout {
         return actionHeaderY;
     }
 
+    public Rect centerTextButton() {
+        return centerTextButton;
+    }
+
     public Rect clearLineButton() {
         return clearLineButton;
+    }
+
+    public Rect formatMemoryButton() {
+        return formatMemoryButton;
     }
 
     public Rect collapseButton() {

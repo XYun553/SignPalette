@@ -71,6 +71,9 @@ public abstract class AbstractSignEditScreenMixin extends Screen implements Sign
     @Unique
     private PaletteLayout.Rect signpalette$cachedBottomBounds;
 
+    @Unique
+    private boolean signpalette$suppressStateSync;
+
     protected AbstractSignEditScreenMixin(Component title) {
         super(title);
     }
@@ -128,10 +131,31 @@ public abstract class AbstractSignEditScreenMixin extends Screen implements Sign
         }
     }
 
+    @Inject(method = "keyPressed", at = @At("TAIL"))
+    private void signpalette$afterKeyPressed(KeyEvent event, CallbackInfoReturnable<Boolean> cir) {
+        if (this.signpalette$controller != null && !this.signpalette$suppressStateSync) {
+            this.signpalette$controller.onSignStateChanged();
+        }
+    }
+
     @Inject(method = "charTyped", at = @At("HEAD"), cancellable = true)
     private void signpalette$onCharTyped(CharacterEvent event, CallbackInfoReturnable<Boolean> cir) {
         if (this.signpalette$controller != null && this.signpalette$controller.charTyped(event)) {
             cir.setReturnValue(true);
+        }
+    }
+
+    @Inject(method = "charTyped", at = @At("TAIL"))
+    private void signpalette$afterCharTyped(CharacterEvent event, CallbackInfoReturnable<Boolean> cir) {
+        if (this.signpalette$controller != null && !this.signpalette$suppressStateSync) {
+            this.signpalette$controller.onSignStateChanged();
+        }
+    }
+
+    @Inject(method = "setMessage", at = @At("TAIL"))
+    private void signpalette$afterSetMessage(String message, CallbackInfo ci) {
+        if (this.signpalette$controller != null && !this.signpalette$suppressStateSync) {
+            this.signpalette$controller.onSignStateChanged();
         }
     }
 
@@ -219,6 +243,37 @@ public abstract class AbstractSignEditScreenMixin extends Screen implements Sign
             this.signField.setCursorPos(newCursorPos, false);
         }
         this.cursorBlinkStartTime = Util.getMillis();
+    }
+
+    @Override
+    public void signpalette$applyAllLinesEdit(String[] newLines, int newActiveLine, int newActiveCursorPos) {
+        if (newLines == null || this.messages == null) {
+            return;
+        }
+        int targetLine = Math.max(0, Math.min(newActiveLine, this.messages.length - 1));
+        this.signpalette$suppressStateSync = true;
+        try {
+            int count = Math.min(newLines.length, this.messages.length);
+            for (int i = 0; i < count; i++) {
+                if (newLines[i] != null && !newLines[i].equals(this.messages[i])) {
+                    this.line = i;
+                    this.setMessage(newLines[i]);
+                }
+            }
+        } finally {
+            this.line = targetLine;
+            this.signpalette$suppressStateSync = false;
+        }
+        if (this.signField != null) {
+            int activeLen = (targetLine >= 0 && targetLine < this.messages.length && this.messages[targetLine] != null)
+                    ? this.messages[targetLine].length()
+                    : 0;
+            this.signField.setCursorPos(Math.max(0, Math.min(newActiveCursorPos, activeLen)), false);
+        }
+        this.cursorBlinkStartTime = Util.getMillis();
+        if (this.signpalette$controller != null) {
+            this.signpalette$controller.onSignStateChanged();
+        }
     }
 
     @Override

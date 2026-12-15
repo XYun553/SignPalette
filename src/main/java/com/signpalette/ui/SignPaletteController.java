@@ -18,6 +18,7 @@ import com.signpalette.ui.widget.SvColorBoxWidget;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.font.TextFieldHelper;
 import net.minecraft.client.gui.screens.inventory.tooltip.ClientTooltipPositioner;
 import net.minecraft.client.input.CharacterEvent;
 import net.minecraft.client.input.KeyEvent;
@@ -62,6 +63,7 @@ public final class SignPaletteController implements AutoCloseable {
     private static final Component TOAST_ENTER_TEXT = Component.translatable("signpalette.toast.enter_text_first");
     private static final Component TOAST_EXCEEDS_MAX = Component.translatable("signpalette.toast.exceeds_max_length");
     private static final Component TOAST_EMPTY_CONTENT = Component.translatable("signpalette.toast.empty_content");
+    private static final Component TOAST_ALREADY_CENTERED = Component.translatable("signpalette.toast.already_centered");
 
     /**
      * Narrow abstraction decoupling UI logic from the {@code AbstractSignEditScreen} Mixin.
@@ -80,6 +82,8 @@ public final class SignPaletteController implements AutoCloseable {
         boolean signpalette$canAcceptLine(String candidate);
 
         void signpalette$applyLineEdit(String newText, int newCursorPos);
+
+        void signpalette$applyAllLinesEdit(String[] newLines, int newActiveLine, int newActiveCursorPos);
 
         void signpalette$clearScreenFocus();
 
@@ -139,6 +143,9 @@ public final class SignPaletteController implements AutoCloseable {
     private float unifiedCloseHoverAnim;
     private float unifiedClosePressAnim;
     private boolean unifiedClosePressed;
+    private float rightCloseHoverAnim;
+    private float rightClosePressAnim;
+    private boolean rightClosePressed;
 
     // Smooth vertical scroll offsets for short/high-scale panels
     private float leftScrollTarget;
@@ -175,6 +182,11 @@ public final class SignPaletteController implements AutoCloseable {
     private Component toastMessage;
     private long toastStartMs;
 
+    // Per-sign cross-line format memory state (cleared whenever the sign screen closes)
+    private String rememberedFormat = "";
+    private int lastObservedLine = -1;
+    private String lastObservedLineText;
+
     public SignPaletteController(Minecraft minecraft, SignPaletteConfig config, SignScreenBridge bridge) {
         this.minecraft = minecraft;
         this.config = config;
@@ -185,6 +197,7 @@ public final class SignPaletteController implements AutoCloseable {
         this.gradStartRgb = ColorUtils.hexToRgb(this.gradStartHexLower);
         this.gradEndRgb = ColorUtils.hexToRgb(this.gradEndHexLower);
         syncPickerToHex(this.solidHexLower, true);
+        initializeRememberedFormat();
     }
 
     /**
@@ -253,6 +266,7 @@ public final class SignPaletteController implements AutoCloseable {
         String currentLine = (activeLine >= 0 && activeLine < messages.length && messages[activeLine] != null)
                 ? messages[activeLine]
                 : "";
+        syncRememberedFormatIfChanged(messages, activeLine, currentLine);
 
         if (config.isLivePreviewBar() && !layout.previewBar().isEmpty()) {
             livePreviewBar.render(graphics, font, glassRenderer, layout.previewBar(), messages, activeLine, mouseX, mouseY);
@@ -260,10 +274,10 @@ public final class SignPaletteController implements AutoCloseable {
 
         if (layout.panelsVisible()) {
             if (layout.isUnifiedPanel()) {
-                renderUnifiedPanel(graphics, font, currentLine, bridge.signpalette$getCursorPos(), mouseX, mouseY, dt);
+                renderUnifiedPanel(graphics, font, messages, currentLine, bridge.signpalette$getCursorPos(), mouseX, mouseY, dt);
             } else {
                 renderLeftPanel(graphics, font, mouseX, mouseY, dt);
-                renderRightPanel(graphics, font, currentLine, bridge.signpalette$getCursorPos(), mouseX, mouseY, dt);
+                renderRightPanel(graphics, font, messages, currentLine, bridge.signpalette$getCursorPos(), mouseX, mouseY, dt);
             }
         } else {
             renderTogglePill(graphics, font, mouseX, mouseY, dt);
@@ -322,9 +336,19 @@ public final class SignPaletteController implements AutoCloseable {
             return true;
         }
 
-        // Right scrollable 3-section panel (文本样式 / 内容复制 / 快捷操作)
-        if (layout.rightViewport().contains(mx, my) && handleStyleBodyClicked(scrolledRightLayout(), mx, my)) {
-            return true;
+        // Right scrollable 3-section panel (文本样式 + 右上角收起 / 内容复制 / 快捷操作)
+        if (layout.rightViewport().contains(mx, my)) {
+            PaletteLayout sr = scrolledRightLayout();
+            if (!sr.collapseButton().isEmpty() && sr.collapseButton().contains(mx, my)) {
+                rightClosePressed = true;
+                hexInputWidget.setFocused(false, config.isUppercaseHex());
+                bridge.signpalette$clearScreenFocus();
+                handleCollapseClicked();
+                return true;
+            }
+            if (handleStyleBodyClicked(sr, mx, my)) {
+                return true;
+            }
         }
 
         // Consume clicks on empty frosted glass areas inside either panel
@@ -479,8 +503,9 @@ public final class SignPaletteController implements AutoCloseable {
                 this::handleStyleClicked,
                 this::handleCopyLineClicked,
                 this::handleCopyAllClicked,
+                this::handleCenterTextClicked,
                 this::handleClearLineClicked,
-                this::handleCollapseClicked
+                this::handleToggleFormatMemory
         )) {
             hexInputWidget.setFocused(false, config.isUppercaseHex());
             bridge.signpalette$clearScreenFocus();
@@ -517,6 +542,7 @@ public final class SignPaletteController implements AutoCloseable {
         stylePanelWidget.mouseReleased();
         pillPressed = false;
         unifiedClosePressed = false;
+        rightClosePressed = false;
 
         if (activeDragTarget != DragTarget.NONE) {
             DragTarget finished = activeDragTarget;
@@ -541,23 +567,62 @@ public final class SignPaletteController implements AutoCloseable {
     }
 
     public boolean keyPressed(KeyEvent event) {
-        if (!hexInputWidget.isFocused()) {
-            return false;
+        if (hexInputWidget.isFocused()) {
+            return hexInputWidget.keyPressed(
+                    minecraft,
+                    event,
+                    config.isUppercaseHex(),
+                    this::handleHexEdited,
+                    this::handlePrimaryAction
+            );
         }
-        return hexInputWidget.keyPressed(
-                minecraft,
-                event,
-                config.isUppercaseHex(),
-                this::handleHexEdited,
-                this::handlePrimaryAction
-        );
+        if (event.isPaste() && config.isRememberFormat()) {
+            onSignStateChanged();
+            String currentLine = getSafeCurrentLine();
+            String clip = TextFieldHelper.getClipboardContents(minecraft);
+            String prefix = FormatCodeEngine.resolveAutoPrefixForPaste(
+                    currentLine,
+                    true,
+                    rememberedFormat,
+                    clip
+            );
+            if (!prefix.isEmpty() && bridge.signpalette$canAcceptLine(prefix + clip)) {
+                bridge.signpalette$applyLineEdit(prefix, prefix.length());
+            }
+        }
+        return false;
     }
 
     public boolean charTyped(CharacterEvent event) {
-        if (!hexInputWidget.isFocused()) {
-            return false;
+        if (hexInputWidget.isFocused()) {
+            return hexInputWidget.charTyped(event, config.isUppercaseHex(), this::handleHexEdited);
         }
-        return hexInputWidget.charTyped(event, config.isUppercaseHex(), this::handleHexEdited);
+        if (config.isRememberFormat() && event.isAllowedChatCharacter()) {
+            onSignStateChanged();
+            String currentLine = getSafeCurrentLine();
+            String prefix = FormatCodeEngine.resolveAutoPrefixForEmptyLine(
+                    currentLine,
+                    true,
+                    rememberedFormat,
+                    event.codepoint()
+            );
+            if (!prefix.isEmpty() && bridge.signpalette$canAcceptLine(prefix + event.codepointAsString())) {
+                bridge.signpalette$applyLineEdit(prefix, prefix.length());
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Synchronizes per-sign remembered format whenever the active line index or line text changes.
+     */
+    public void onSignStateChanged() {
+        String[] messages = bridge.signpalette$getMessages();
+        int activeLine = bridge.signpalette$getActiveLine();
+        String currentLine = (messages != null && activeLine >= 0 && activeLine < messages.length && messages[activeLine] != null)
+                ? messages[activeLine]
+                : "";
+        syncRememberedFormatIfChanged(messages, activeLine, currentLine);
     }
 
     public boolean isHexInputFocused() {
@@ -703,6 +768,7 @@ public final class SignPaletteController implements AutoCloseable {
     private void renderUnifiedPanel(
             GuiGraphicsExtractor graphics,
             Font font,
+            String[] messages,
             String currentLine,
             int cursorPos,
             int mouseX,
@@ -796,7 +862,10 @@ public final class SignPaletteController implements AutoCloseable {
             int by = inVp ? mouseY : Integer.MIN_VALUE;
 
             graphics.enableScissor(vp.x(), vp.y(), vp.right(), vp.bottom());
-            stylePanelWidget.render(graphics, font, glassRenderer, sr, currentLine, cursorPos, bx, by, dt);
+            stylePanelWidget.render(
+                    graphics, font, glassRenderer, sr, messages, currentLine, cursorPos,
+                    config.isRememberFormat(), rememberedFormat, bx, by, dt
+            );
             graphics.disableScissor();
 
             if (layout.rightMaxScroll() > 0) {
@@ -859,6 +928,7 @@ public final class SignPaletteController implements AutoCloseable {
     private void renderRightPanel(
             GuiGraphicsExtractor graphics,
             Font font,
+            String[] messages,
             String currentLine,
             int cursorPos,
             int mouseX,
@@ -878,7 +948,38 @@ public final class SignPaletteController implements AutoCloseable {
         if (clipped) {
             graphics.enableScissor(vp.x(), vp.y(), vp.right(), vp.bottom());
         }
-        stylePanelWidget.render(graphics, font, glassRenderer, sr, currentLine, cursorPos, bx, by, dt);
+        stylePanelWidget.render(
+                graphics, font, glassRenderer, sr, messages, currentLine, cursorPos,
+                config.isRememberFormat(), rememberedFormat, bx, by, dt
+        );
+
+        // Compact top-right translucent glass collapse icon aligned with "文本样式" header
+        PaletteLayout.Rect closeRect = sr.collapseButton();
+        if (!closeRect.isEmpty()) {
+            boolean closeHovered = closeRect.contains(bx, by);
+            if (closeHovered) {
+                graphics.requestCursor(CursorTypes.POINTING_HAND);
+            }
+            rightCloseHoverAnim = GlassRenderer.approach(rightCloseHoverAnim, closeHovered ? 1.0f : 0.0f, dt, 0.042f);
+            rightClosePressAnim = GlassRenderer.approach(rightClosePressAnim, rightClosePressed ? 1.0f : 0.0f, dt, 0.03f);
+            glassRenderer.drawGlassButton(
+                    graphics,
+                    closeRect,
+                    GlassRenderer.RADIUS_SWATCH,
+                    rightCloseHoverAnim,
+                    rightClosePressAnim,
+                    false,
+                    true,
+                    true,
+                    0.0f
+            );
+            int closeTextY = closeRect.y() + (closeRect.height() - font.lineHeight) / 2 + 1;
+            graphics.centeredText(font, CLOSE_SYMBOL, closeRect.centerX(), closeTextY,
+                    closeHovered ? 0xFAFFFFFF : 0xB8FFFFFF);
+            if (closeHovered) {
+                setBoundedTooltip(graphics, font, TIP_HIDE_PANEL, closeRect);
+            }
+        }
         if (clipped) {
             graphics.disableScissor();
             drawScrollbar(graphics, panel, vp, layout.rightContentHeight(), rightScrollCurrent, layout.rightMaxScroll(),
@@ -1340,6 +1441,27 @@ public final class SignPaletteController implements AutoCloseable {
         playUiClick(1.12f);
     }
 
+    private void handleCenterTextClicked() {
+        FormatCodeEngine.MultiLineEditResult res = FormatCodeEngine.centerLinesVertically(
+                bridge.signpalette$getMessages(),
+                bridge.signpalette$getActiveLine(),
+                bridge.signpalette$getCursorPos()
+        );
+        if (res.allEmpty()) {
+            showToast(TOAST_EMPTY_CONTENT);
+            playUiClick(0.78f);
+            return;
+        }
+        if (!res.changed()) {
+            showToast(TOAST_ALREADY_CENTERED);
+            playUiClick(0.92f);
+            return;
+        }
+        bridge.signpalette$applyAllLinesEdit(res.lines(), res.activeLine(), res.activeCursorPos());
+        stylePanelWidget.triggerCenterFeedback();
+        playUiClick(1.10f);
+    }
+
     private void handleClearLineClicked() {
         String currentLine = getSafeCurrentLine();
         FormatCodeEngine.InsertResult res = FormatCodeEngine.clearLineFormatting(currentLine);
@@ -1347,6 +1469,60 @@ public final class SignPaletteController implements AutoCloseable {
             bridge.signpalette$applyLineEdit(res.text(), res.cursorPos());
             playUiClick(0.92f);
         }
+    }
+
+    private void handleToggleFormatMemory() {
+        boolean next = !config.isRememberFormat();
+        config.setRememberFormat(next);
+        config.saveAsync();
+        if (next && rememberedFormat.isEmpty()) {
+            rememberedFormat = FormatCodeEngine.findNearestSignFormat(
+                    bridge.signpalette$getMessages(),
+                    bridge.signpalette$getActiveLine(),
+                    config.isUppercaseHex()
+            );
+        }
+        playUiClick(next ? 1.12f : 0.94f);
+    }
+
+    private void initializeRememberedFormat() {
+        String[] messages = bridge.signpalette$getMessages();
+        int activeLine = bridge.signpalette$getActiveLine();
+        this.lastObservedLine = activeLine;
+        this.lastObservedLineText = (messages != null && activeLine >= 0 && activeLine < messages.length && messages[activeLine] != null)
+                ? messages[activeLine]
+                : "";
+        this.rememberedFormat = FormatCodeEngine.findNearestSignFormat(messages, activeLine, config.isUppercaseHex());
+    }
+
+    private void syncRememberedFormatIfChanged(String[] messages, int activeLine, String currentLine) {
+        if (activeLine == lastObservedLine
+                && (lastObservedLineText == currentLine
+                || (lastObservedLineText != null && lastObservedLineText.equals(currentLine)))) {
+            lastObservedLineText = currentLine;
+            return;
+        }
+        boolean lineSwitched = activeLine != lastObservedLine;
+        lastObservedLine = activeLine;
+        lastObservedLineText = currentLine;
+
+        if (!currentLine.isEmpty()) {
+            rememberedFormat = FormatCodeEngine.extractTrailingFormat(currentLine, config.isUppercaseHex());
+        } else if (!lineSwitched && areAllLinesEmpty(messages)) {
+            rememberedFormat = "";
+        }
+    }
+
+    private static boolean areAllLinesEmpty(String[] messages) {
+        if (messages == null) {
+            return true;
+        }
+        for (int i = 0; i < messages.length; i++) {
+            if (messages[i] != null && !messages[i].isEmpty()) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private void handleCollapseClicked() {
